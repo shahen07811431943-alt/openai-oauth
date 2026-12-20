@@ -203,7 +203,11 @@ internal object OpenAIOAuth {
             val decoded = String(Base64.decode(payload, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING), Charsets.UTF_8)
             JSONObject(decoded)
         } catch (_: Exception) { null }
-    }\n\n    private fun accountIdFromJwt(token: String): String? {\n        return try {\n            val claims = jwtClaims(token) ?: return null
+    }
+
+    private fun accountIdFromJwt(token: String): String? {
+        return try {
+            val claims = jwtClaims(token) ?: return null
             claims.optJSONObject("https://api.openai.com/auth")?.optString("chatgpt_account_id")?.takeIf { it.isNotBlank() }
                 ?: claims.optString("chatgpt_account_id").takeIf { it.isNotBlank() }
                 ?: claims.optJSONArray("organizations")?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }

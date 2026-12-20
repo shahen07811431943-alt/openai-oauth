@@ -38,7 +38,6 @@ internal object OpenAIOAuth {
 
     suspend fun reply(context: Context, history: List<Pair<String, String>>): String = withContext(Dispatchers.IO) {
         val session = readSession(context) ?: throw IllegalStateException("سجّل الدخول أولاً.")
-        val accountId = session.accountId ?: throw IllegalStateException("لم نستطع قراءة معرّف حساب ChatGPT من جلسة الدخول. أعد تسجيل الدخول.")
         val input = org.json.JSONArray()
         history.forEach { (role, text) ->
             if (text.isNotBlank()) input.put(JSONObject().put("role", role).put("content",
@@ -49,17 +48,14 @@ internal object OpenAIOAuth {
             .put("input", input)
             .put("store", false)
             .put("stream", true)
-            .put("include", org.json.JSONArray().put("reasoning.encrypted_content"))
-        val connection = (URL("https://chatgpt.com/backend-api/codex/responses").openConnection() as java.net.HttpURLConnection).apply {
+        val connection = (URL("https://api.openai.com/v1/responses").openConnection() as java.net.HttpURLConnection).apply {
             requestMethod = "POST"
             connectTimeout = 25_000
             readTimeout = 120_000
             doOutput = true
             setRequestProperty("Authorization", "Bearer ${session.accessToken}")
-            setRequestProperty("chatgpt-account-id", accountId)
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "text/event-stream")
-            setRequestProperty("Origin", "https://chatgpt.com")
         }
         try {
             connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }

@@ -37,6 +37,7 @@ class MainActivity : Activity() {
     private lateinit var sendButton: Button
     private lateinit var loginButton: Button
     private val models = mutableListOf<String>()
+    private val liteModels = mutableSetOf<String>()
     private var session: Session? = null
     private val store by lazy { SecureSessionStore(this) }
 
@@ -230,6 +231,8 @@ class MainActivity : Activity() {
                 }
                 if (found.isEmpty()) throw Exception("لم يرجع الحساب نماذج متاحة")
                 models.clear(); models.addAll(found.distinct().sorted())
+                liteModels.clear()
+                for (i in 0 until array.length()) { val item = array.optJSONObject(i) ?: continue; if (item.optBoolean("use_responses_lite", false)) liteModels.add(item.optString("slug")) }
                 runOnUiThread {
                     modelSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, models)
                     status.text = "الاتصال ناجح • تم اكتشاف ${models.size} نموذجاً من حسابك"
@@ -283,8 +286,7 @@ class MainActivity : Activity() {
             setRequestProperty("Content-Type", "application/json")
             setRequestProperty("Accept", "text/event-stream")
             setRequestProperty("User-Agent", "openai-codex/0.144.1")
-            setRequestProperty("originator", "codex_cli_rs")
-            setRequestProperty("x-openai-internal-codex-responses-lite", "true")
+            if (liteModels.contains(body.optString("model"))) setRequestProperty("x-openai-internal-codex-responses-lite", "true")
         }
         conn.outputStream.use { it.write(body.toString().toByteArray(StandardCharsets.UTF_8)) }
         val code = conn.responseCode

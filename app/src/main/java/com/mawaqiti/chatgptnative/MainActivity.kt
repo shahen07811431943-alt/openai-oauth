@@ -261,6 +261,13 @@ class MainActivity : Activity() {
                     .put("input", JSONArray().put(JSONObject().put("role", "user").put("content", JSONArray().put(JSONObject().put("type", "input_text").put("text", text)))))
                     .put("stream", true)
                     .put("store", false)
+                // Match main/packages/core/src/runtime.ts applyModelDefaults():
+                // Responses-Lite models require reasoning.context=all_turns.
+                if (liteModels.contains(model)) {
+                    body.put("reasoning", JSONObject().put("context", "all_turns"))
+                    body.put("include", JSONArray().put("reasoning.encrypted_content"))
+                    body.put("parallel_tool_calls", false)
+                }
                 var response = codexResponse(auth, body)
                 if (response.first == 401) {
                     auth = refreshSession()

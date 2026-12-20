@@ -114,14 +114,16 @@ internal object OpenAIOAuth {
         return Base64.encodeToString(data, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     }
     private fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
-    private fun accountIdFromJwt(token: String): String? = try {
-        val payload = token.split(".").getOrNull(1) ?: return null
-        val decoded = String(Base64.decode(payload, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING), Charsets.UTF_8)
-        val claims = JSONObject(decoded)
-        claims.optJSONObject("https://api.openai.com/auth")?.optString("chatgpt_account_id")?.takeIf { it.isNotBlank() }
-            ?: claims.optString("chatgpt_account_id").takeIf { it.isNotBlank() }
-            ?: claims.optJSONArray("organizations")?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
-    } catch (_: Exception) { null }
+    private fun accountIdFromJwt(token: String): String? {
+        return try {
+            val payload = token.split(".").getOrNull(1) ?: return null
+            val decoded = String(Base64.decode(payload, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING), Charsets.UTF_8)
+            val claims = JSONObject(decoded)
+            claims.optJSONObject("https://api.openai.com/auth")?.optString("chatgpt_account_id")?.takeIf { it.isNotBlank() }
+                ?: claims.optString("chatgpt_account_id").takeIf { it.isNotBlank() }
+                ?: claims.optJSONArray("organizations")?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) { null }
+    }
 
     private fun safeOAuthError(raw: String): String = try {
         val json = JSONObject(raw)

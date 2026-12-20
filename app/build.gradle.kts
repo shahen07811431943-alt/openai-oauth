@@ -3,10 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 android {
-    namespace = "com.mawaqiti.chatgptnative"
+    namespace = "com.mawaqiti.claudeclient"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.mawaqiti.chatgptnative"
+        applicationId = "com.mawaqiti.claudeclient"
         minSdk = 26
         targetSdk = 35
         versionCode = 1

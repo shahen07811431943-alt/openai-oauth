@@ -10,21 +10,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -32,155 +19,143 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.ChatBubbleOutline
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Divider
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.lightColorScheme
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.ui.platform.LocalContext
-import java.util.Locale
+import androidx.compose.ui.platform.LocalLayoutDirection
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
-private data class ChatMessage(
-    val text: String,
-    val fromUser: Boolean,
-    val attachment: String? = null
-)
+private data class ChatMessage(val text: String, val fromUser: Boolean, val attachment: String? = null)
+private data class ChatThread(val id: Long, val title: String, val messages: List<ChatMessage>, val saved: Boolean = false)
+private enum class DrawerPage { CHAT, SEARCH, HISTORY, SAVED, SETTINGS, HELP }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         setContent { ChatApp() }
     }
 }
 
+private fun encodeThreads(threads: List<ChatThread>): String {
+    val array = JSONArray()
+    threads.forEach { thread ->
+        val item = JSONObject().put("id", thread.id).put("title", thread.title).put("saved", thread.saved)
+        val messages = JSONArray()
+        thread.messages.forEach { message ->
+            messages.put(JSONObject().put("text", message.text).put("user", message.fromUser).put("attachment", message.attachment))
+        }
+        item.put("messages", messages)
+        array.put(item)
+    }
+    return array.toString()
+}
+
+private fun decodeThreads(raw: String): List<ChatThread> = try {
+    val array = JSONArray(raw)
+    (0 until array.length()).map { i ->
+        val item = array.getJSONObject(i)
+        val messagesJson = item.getJSONArray("messages")
+        val messages = (0 until messagesJson.length()).map { j ->
+            val message = messagesJson.getJSONObject(j)
+            ChatMessage(message.optString("text"), message.optBoolean("user"), message.optString("attachment").takeIf { it != "null" && it.isNotBlank() })
+        }
+        ChatThread(item.getLong("id"), item.optString("title", "محادثة"), messages, item.optBoolean("saved"))
+    }.sortedByDescending { it.id }
+} catch (_: Exception) { emptyList() }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatApp() {
-    val dark = isSystemInDarkTheme()
-    val colors = if (dark) {
-        darkColorScheme(
-            primary = Color(0xFF19A783),
-            secondary = Color(0xFF55BFA5),
-            background = Color(0xFF101418),
-            surface = Color(0xFF1B2229),
-            surfaceVariant = Color(0xFF252D35)
-        )
-    } else {
-        lightColorScheme(
-            primary = Color(0xFF087E68),
-            secondary = Color(0xFF299C83),
-            background = Color(0xFFF7F8FA),
-            surface = Color.White,
-            surfaceVariant = Color(0xFFECEFF2)
-        )
-    }
+    val context = LocalContext.current
+    val darkSystem = isSystemInDarkTheme()
+    var darkMode by remember { mutableStateOf<Boolean?>(null) }
+    val dark = darkMode ?: darkSystem
+    val colors = if (dark) darkColorScheme(primary = Color(0xFF19A783), secondary = Color(0xFF55BFA5), background = Color(0xFF101418), surface = Color(0xFF1B2229), surfaceVariant = Color(0xFF252D35))
+    else lightColorScheme(primary = Color(0xFF087E68), secondary = Color(0xFF299C83), background = Color(0xFFF7F8FA), surface = Color.White, surfaceVariant = Color(0xFFECEFF2))
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         MaterialTheme(colorScheme = colors) {
-            val context = LocalContext.current
-            val messages = remember {
-                mutableStateListOf(
-                    ChatMessage(
-                        "مرحباً بك! أنا مساعدك الذكي. اكتب رسالتك أو استخدم الميكروفون لإملائها، ويمكنك إرفاق صورة أو ملف من زر +."
-                            , false
-                    )
-                )
-            }
+            val prefs = remember { context.getSharedPreferences("agent_chat", android.content.Context.MODE_PRIVATE) }
+            val threads = remember { mutableStateListOf<ChatThread>().apply { addAll(decodeThreads(prefs.getString("threads", "[]") ?: "[]")) } }
+            var currentId by remember { mutableLongStateOf(threads.firstOrNull()?.id ?: System.currentTimeMillis()) }
+            var messages = remember { mutableStateListOf<ChatMessage>() }
             var input by remember { mutableStateOf("") }
+            var attachment by remember { mutableStateOf<String?>(null) }
+            var page by remember { mutableStateOf(DrawerPage.CHAT) }
+            var searchQuery by remember { mutableStateOf("") }
             var showAttachments by remember { mutableStateOf(false) }
-            var showInfo by remember { mutableStateOf(false) }
-            var drawerOpen by remember { mutableStateOf(false) }
-            var menuTitle by remember { mutableStateOf("معلومات التطبيق") }
-            val drawerState = androidx.compose.material3.rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
+            var showAbout by remember { mutableStateOf(false) }
+            val drawerState = rememberDrawerState(DrawerValue.Closed)
             val scope = rememberCoroutineScope()
-            var selectedAttachment by remember { mutableStateOf<String?>(null) }
             val listState = rememberLazyListState()
 
-            val voiceLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.StartActivityForResult()
-            ) { result ->
-                val spoken = result.data
-                    ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-                    ?.firstOrNull()
-                if (!spoken.isNullOrBlank()) {
-                    input = listOf(input.trim(), spoken).filter { it.isNotBlank() }.joinToString(" ")
-                }
+            if (messages.isEmpty()) {
+                val active = threads.firstOrNull { it.id == currentId }
+                if (active != null) messages.addAll(active.messages)
+                else messages.add(ChatMessage("مرحباً بك! أنا مساعدك الذكي. اكتب رسالتك أو استخدم الميكروفون للإملاء، ويمكنك إرفاق صورة أو ملف من زر +.", false))
             }
 
-            val imageLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.GetContent()
-            ) { uri ->
-                if (uri != null) selectedAttachment = "صورة مرفقة"
+            fun persistCurrent() {
+                val existing = threads.indexOfFirst { it.id == currentId }
+                val title = messages.firstOrNull { it.fromUser && it.text.isNotBlank() }?.text?.take(42) ?: "محادثة جديدة"
+                val thread = ChatThread(currentId, title, messages.toList(), threads.firstOrNull { it.id == currentId }?.saved ?: false)
+                if (existing >= 0) threads[existing] = thread else threads.add(0, thread)
+                prefs.edit().putString("threads", encodeThreads(threads)).apply()
             }
-            val fileLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.OpenDocument()
-            ) { uri ->
-                if (uri != null) selectedAttachment = "ملف مرفق"
+            fun openThread(thread: ChatThread) {
+                persistCurrent()
+                currentId = thread.id
+                messages.clear()
+                messages.addAll(thread.messages)
+                input = ""
+                attachment = null
+                page = DrawerPage.CHAT
             }
-            val audioLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.GetContent()
-            ) { uri ->
-                if (uri != null) selectedAttachment = "تسجيل صوتي مرفق"
+            fun newChat() {
+                persistCurrent()
+                currentId = System.currentTimeMillis()
+                messages.clear()
+                messages.add(ChatMessage("بدأت محادثة جديدة. كيف أستطيع مساعدتك؟", false))
+                input = ""
+                attachment = null
+                page = DrawerPage.CHAT
             }
-            val cameraLauncher = rememberLauncherForActivityResult(
-                ActivityResultContracts.StartActivityForResult()
-            ) { result ->
-                if (result.resultCode == android.app.Activity.RESULT_OK) {
-                    selectedAttachment = "صورة ملتقطة بالكاميرا"
+            fun sendMessage() {
+                val text = input.trim()
+                if (text.isNotEmpty() || attachment != null) {
+                    messages.add(ChatMessage(text, true, attachment))
+                    input = ""
+                    attachment = null
+                    persistCurrent()
                 }
             }
+            fun setSaved(thread: ChatThread, saved: Boolean) {
+                val index = threads.indexOfFirst { it.id == thread.id }
+                if (index >= 0) threads[index] = thread.copy(saved = saved)
+                if (thread.id == currentId) persistCurrent()
+                prefs.edit().putString("threads", encodeThreads(threads)).apply()
+            }
+
+            val voiceLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+                val spoken = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+                if (!spoken.isNullOrBlank()) input = listOf(input.trim(), spoken).filter { it.isNotBlank() }.joinToString(" ")
+            }
+            val imageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) attachment = "صورة مرفقة" }
+            val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) attachment = "ملف مرفق" }
+            val audioLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) attachment = "تسجيل صوتي مرفق" }
+            val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result -> if (result.resultCode == android.app.Activity.RESULT_OK) attachment = "صورة ملتقطة بالكاميرا" }
 
             fun startVoiceInput() {
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -188,178 +163,166 @@ private fun ChatApp() {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar")
                     putExtra(RecognizerIntent.EXTRA_PROMPT, "تحدث الآن")
                 }
-                try {
-                    voiceLauncher.launch(intent)
-                } catch (_: ActivityNotFoundException) {
-                    showInfo = true
-                }
-            }
-
-            fun sendMessage() {
-                val text = input.trim()
-                if (text.isNotEmpty() || selectedAttachment != null) {
-                    messages.add(ChatMessage(text, true, selectedAttachment))
-                    input = ""
-                    selectedAttachment = null
-                }
+                try { voiceLauncher.launch(intent) } catch (_: ActivityNotFoundException) { showAbout = true }
             }
 
             LaunchedEffect(messages.size) {
                 if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
             }
 
+            // The root consumes the larger of the keyboard and system-navigation insets.
+            // The composer itself receives no extra IME/navigation padding, preventing a double lift.
             ModalNavigationDrawer(
+                modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
                 drawerState = drawerState,
                 drawerContent = {
-                    ModalDrawerSheet {
-                        Text("العقل الوكيل", modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 26.dp), fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                        Text("المراسلة", modifier = Modifier.padding(horizontal = 22.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
-                        Divider(modifier = Modifier.padding(vertical = 10.dp))
-                        NavigationDrawerItem(label = { Text("محادثة جديدة") }, selected = false, icon = { Icon(Icons.Default.ChatBubbleOutline, null) }, onClick = {
-                            messages.clear(); messages.add(ChatMessage("بدأت محادثة جديدة. كيف أستطيع مساعدتك؟", false)); input = ""; selectedAttachment = null
-                            scope.launch { drawerState.close() }
-                        })
-                        NavigationDrawerItem(label = { Text("البحث في المحادثات") }, selected = false, icon = { Icon(Icons.Default.Search, null) }, onClick = {
-                            menuTitle = "البحث في المحادثات"; showInfo = true; scope.launch { drawerState.close() }
-                        })
-                        NavigationDrawerItem(label = { Text("سجل المحادثات") }, selected = false, icon = { Icon(Icons.Default.History, null) }, onClick = {
-                            menuTitle = "سجل المحادثات"; showInfo = true; scope.launch { drawerState.close() }
-                        })
-                        NavigationDrawerItem(label = { Text("المحادثات المحفوظة") }, selected = false, icon = { Icon(Icons.Default.BookmarkBorder, null) }, onClick = {
-                            menuTitle = "المحادثات المحفوظة"; showInfo = true; scope.launch { drawerState.close() }
-                        })
-                        NavigationDrawerItem(label = { Text("الإعدادات") }, selected = false, icon = { Icon(Icons.Default.Settings, null) }, onClick = {
-                            menuTitle = "الإعدادات"; showInfo = true; scope.launch { drawerState.close() }
-                        })
-                        Spacer(Modifier.height(12.dp))
-                        Divider()
-                        NavigationDrawerItem(label = { Text("المساعدة ومعلومات التطبيق") }, selected = false, icon = { Icon(Icons.Default.MoreHoriz, null) }, onClick = {
-                            menuTitle = "المساعدة ومعلومات التطبيق"; showInfo = true; scope.launch { drawerState.close() }
-                        })
+                    ModalDrawerSheet(modifier = Modifier.fillMaxHeight().width(310.dp)) {
+                        Text("العقل الوكيل", modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 26.dp), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Text("مساحة العمل", modifier = Modifier.padding(horizontal = 22.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                        NavigationDrawerItem(label = { Text("محادثة جديدة") }, selected = false, icon = { Icon(Icons.Default.AddComment, null) }, onClick = { newChat(); scope.launch { drawerState.close() } })
+                        NavigationDrawerItem(label = { Text("البحث في المحادثات") }, selected = page == DrawerPage.SEARCH, icon = { Icon(Icons.Default.Search, null) }, onClick = { page = DrawerPage.SEARCH; searchQuery = ""; scope.launch { drawerState.close() } })
+                        NavigationDrawerItem(label = { Text("سجل المحادثات") }, selected = page == DrawerPage.HISTORY, icon = { Icon(Icons.Default.History, null) }, onClick = { persistCurrent(); page = DrawerPage.HISTORY; scope.launch { drawerState.close() } })
+                        NavigationDrawerItem(label = { Text("المحادثات المحفوظة") }, selected = page == DrawerPage.SAVED, icon = { Icon(Icons.Default.Bookmark, null) }, onClick = { persistCurrent(); page = DrawerPage.SAVED; scope.launch { drawerState.close() } })
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp))
+                        NavigationDrawerItem(label = { Text("الإعدادات") }, selected = page == DrawerPage.SETTINGS, icon = { Icon(Icons.Default.Settings, null) }, onClick = { page = DrawerPage.SETTINGS; scope.launch { drawerState.close() } })
+                        NavigationDrawerItem(label = { Text("المساعدة ومعلومات التطبيق") }, selected = page == DrawerPage.HELP, icon = { Icon(Icons.Default.HelpOutline, null) }, onClick = { page = DrawerPage.HELP; scope.launch { drawerState.close() } })
+                        Spacer(Modifier.weight(1f))
+                        Text("واجهة محادثة محلية — الإصدار 0.1.0", modifier = Modifier.padding(18.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                     }
                 }
             ) {
-            Scaffold(
-                contentWindowInsets = WindowInsets.navigationBars,
-                topBar = {
-                    TopAppBar(
-                        title = {
-                            Column {
-                                Text("العقل الوكيل", fontWeight = FontWeight.Bold, fontSize = 19.sp)
-                                Text("مساعدك الذكي", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Scaffold(
+                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                    topBar = {
+                        TopAppBar(
+                            title = { Column { Text(if (page == DrawerPage.CHAT) "العقل الوكيل" else pageTitle(page), fontWeight = FontWeight.Bold, fontSize = 19.sp); if (page == DrawerPage.CHAT) Text("مساعدك الذكي", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
+                            navigationIcon = { IconButton(onClick = { scope.launch { drawerState.open() } }) { Icon(Icons.Default.Menu, contentDescription = "فتح القائمة") } },
+                            actions = {
+                                if (page == DrawerPage.CHAT) {
+                                    IconButton(onClick = { persistCurrent(); val thread = threads.firstOrNull { it.id == currentId }; if (thread != null) setSaved(thread, !thread.saved) }) { Icon(Icons.Default.BookmarkBorder, contentDescription = "حفظ المحادثة") }
+                                    IconButton(onClick = { newChat() }) { Icon(Icons.Default.AddComment, contentDescription = "محادثة جديدة") }
+                                }
+                            },
+                            colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
+                        )
+                    },
+                    bottomBar = {
+                        if (page == DrawerPage.CHAT) Composer(input, { input = it }, ::sendMessage, { showAttachments = true }, ::startVoiceInput, attachment, { attachment = null })
+                    }
+                ) { padding ->
+                    when (page) {
+                        DrawerPage.CHAT -> Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(padding)) {
+                            LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                                items(messages) { MessageBubble(it) }
                             }
-                        },
-                        navigationIcon = {
-                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
-                                Icon(Icons.Default.Menu, contentDescription = "فتح القائمة الجانبية")
+                            Text("الإملاء الصوتي يضيف الكلام إلى الحقل لتراجعه قبل الإرسال.", modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 5.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, textAlign = TextAlign.Center)
+                        }
+                        DrawerPage.SEARCH -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+                            OutlinedTextField(value = searchQuery, onValueChange = { searchQuery = it }, modifier = Modifier.fillMaxWidth(), label = { Text("ابحث في عناوين ورسائل المحادثات") }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true)
+                            val results = threads.filter { t -> searchQuery.isNotBlank() && (t.title.contains(searchQuery, true) || t.messages.any { it.text.contains(searchQuery, true) }) }
+                            if (searchQuery.isBlank()) EmptyPanel("اكتب كلمة للبحث في المحادثات المحفوظة على هذا الجهاز.")
+                            else if (results.isEmpty()) EmptyPanel("لا توجد نتائج مطابقة.")
+                            else LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) { items(results) { ThreadRow(it, onClick = { openThread(it) }, onSave = { setSaved(it, !it.saved) }) } }
+                        }
+                        DrawerPage.HISTORY -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+                            Text("كل المحادثات المحفوظة محلياً على هذا الجهاز.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+                            if (threads.isEmpty()) EmptyPanel("لا يوجد سجل بعد. ابدأ محادثة جديدة.")
+                            else LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) { items(threads.toList()) { ThreadRow(it, onClick = { openThread(it) }, onSave = { setSaved(it, !it.saved) }) } }
+                        }
+                        DrawerPage.SAVED -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+                            val savedThreads = threads.filter { it.saved }
+                            if (savedThreads.isEmpty()) EmptyPanel("لا توجد محادثات محفوظة. افتح محادثة واضغط رمز الحفظ في الأعلى.")
+                            else LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) { items(savedThreads) { ThreadRow(it, onClick = { openThread(it) }, onSave = { setSaved(it, false) }) } }
+                        }
+                        DrawerPage.SETTINGS -> Column(Modifier.fillMaxSize().padding(padding).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("المظهر", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Card {
+                                Column(Modifier.padding(16.dp)) {
+                                    Text("اختيار مظهر التطبيق")
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        FilterChip(selected = darkMode == false, onClick = { darkMode = false }, label = { Text("فاتح") })
+                                        Spacer(Modifier.width(8.dp))
+                                        FilterChip(selected = darkMode == true, onClick = { darkMode = true }, label = { Text("داكن") })
+                                        Spacer(Modifier.width(8.dp))
+                                        FilterChip(selected = darkMode == null, onClick = { darkMode = null }, label = { Text("تلقائي") })
+                                    }
+                                }
                             }
-                        },
-                        actions = {
-                            IconButton(onClick = { messages.clear(); messages.add(ChatMessage("بدأت محادثة جديدة. كيف أستطيع مساعدتك؟", false)) }) {
-                                Icon(Icons.Default.ChatBubbleOutline, contentDescription = "محادثة جديدة")
-                            }
-                            IconButton(onClick = { showInfo = true }) {
-                                Icon(Icons.Default.History, contentDescription = "المحادثات")
-                            }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background)
-                    )
-                },
-                bottomBar = {
-                    Composer(
-                        input = input,
-                        onInputChange = { input = it },
-                        onSend = ::sendMessage,
-                        onPlus = { showAttachments = true },
-                        onMic = ::startVoiceInput,
-                        attachment = selectedAttachment,
-                        onRemoveAttachment = { selectedAttachment = null },
-                        modifier = Modifier.navigationBarsPadding().imePadding()
-                    )
-                }
-            ) { padding ->
-                Column(
-                    modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(padding)
-                ) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.weight(1f).fillMaxWidth(),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 18.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        items(messages) { message ->
-                            MessageBubble(message)
+                            Card { Column(Modifier.padding(16.dp)) { Text("اللغة", fontWeight = FontWeight.SemiBold); Text("العربية — واجهة من اليمين إلى اليسار", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp) } }
+                            Card { Column(Modifier.padding(16.dp)) { Text("الخصوصية والتخزين", fontWeight = FontWeight.SemiBold); Text("يُحفظ سجل المحادثات محلياً على هذا الجهاز. لا يوجد حالياً اتصال بخادم أو مزامنة سحابية.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp) } }
+                            OutlinedButton(onClick = { threads.clear(); messages.clear(); messages.add(ChatMessage("مرحباً بك! ابدأ محادثة جديدة.", false)); currentId = System.currentTimeMillis(); prefs.edit().remove("threads").apply() }) { Icon(Icons.Default.DeleteSweep, null); Spacer(Modifier.width(8.dp)); Text("حذف سجل المحادثات كله") }
+                        }
+                        DrawerPage.HELP -> Column(Modifier.fillMaxSize().padding(padding).padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("حول التطبيق", fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                            Text("العقل الوكيل — واجهة مراسلة Android أصلية مبنية باستخدام Kotlin وJetpack Compose.")
+                            HelpCard("كيف أبدأ محادثة؟", "اضغط زر + محادثة جديدة من القائمة الجانبية أو رمز المحادثة في الشريط العلوي.")
+                            HelpCard("كيف أرفق صورة أو ملفاً؟", "اضغط زر + بجانب حقل الكتابة، ثم اختر الكاميرا أو المعرض أو الملف أو الصوت.")
+                            HelpCard("كيف أستخدم الإملاء؟", "اضغط الميكروفون. سيظهر النص في حقل الكتابة ويمكنك مراجعته قبل الإرسال.")
+                            HelpCard("أين تُحفظ محادثاتي؟", "يُحفظ سجل المحادثات والمحفوظات محلياً على الهاتف فقط.")
+                            Text("تنبيه: هذه المرحلة تنفذ واجهة المحادثة وإدارة السجل محلياً؛ لم يتم ربطها بعد بمحرك الذكاء الاصطناعي.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                         }
                     }
-                    Text(
-                        "يمكنك إملاء رسالتك صوتياً؛ سيظهر الكلام في الحقل لتراجعه قبل الإرسال.",
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 5.dp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 11.sp,
-                        textAlign = TextAlign.Center
-                    )
                 }
             }
 
             if (showAttachments) {
                 ModalBottomSheet(onDismissRequest = { showAttachments = false }) {
-                    Text(
-                        "إضافة إلى الرسالة",
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
-                    )
-                    AttachmentRow("التقاط صورة", "استخدم كاميرا الهاتف", Icons.Default.CameraAlt) {
-                        showAttachments = false
-                        cameraLauncher.launch(Intent("android.media.action.IMAGE_CAPTURE"))
-                    }
-                    AttachmentRow("اختيار صورة", "من معرض الصور", Icons.Default.Image) {
-                        showAttachments = false
-                        imageLauncher.launch("image/*")
-                    }
-                    AttachmentRow("إرفاق ملف", "PDF أو مستند أو ملف آخر", Icons.Default.Description) {
-                        showAttachments = false
-                        fileLauncher.launch(arrayOf("*/*"))
-                    }
-                    AttachmentRow("إرفاق صوت", "اختيار تسجيل صوتي من الهاتف", Icons.Default.AttachFile) {
-                        showAttachments = false
-                        audioLauncher.launch("audio/*")
-                    }
+                    Text("إضافة إلى الرسالة", modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    AttachmentRow("التقاط صورة", "استخدم كاميرا الهاتف", Icons.Default.CameraAlt) { showAttachments = false; cameraLauncher.launch(Intent("android.media.action.IMAGE_CAPTURE")) }
+                    AttachmentRow("اختيار صورة", "من معرض الصور", Icons.Default.Image) { showAttachments = false; imageLauncher.launch("image/*") }
+                    AttachmentRow("إرفاق ملف", "PDF أو مستند أو ملف آخر", Icons.Default.Description) { showAttachments = false; fileLauncher.launch(arrayOf("*/*")) }
+                    AttachmentRow("إرفاق صوت", "اختيار تسجيل صوتي من الهاتف", Icons.Default.AttachFile) { showAttachments = false; audioLauncher.launch("audio/*") }
                     Spacer(Modifier.height(24.dp))
                 }
             }
+            if (showAbout) AlertDialog(onDismissRequest = { showAbout = false }, title = { Text("الإملاء الصوتي") }, text = { Text("لا يتوفر تطبيق للتعرف على الكلام على هذا الجهاز.") }, confirmButton = { TextButton(onClick = { showAbout = false }) { Text("حسناً") } })
+        }
+    }
+}
 
-            if (showInfo) {
-                AlertDialog(
-                    onDismissRequest = { showInfo = false },
-                    title = { Text(menuTitle) },
-                    text = { Text(when (menuTitle) { "الإعدادات" -> "المظهر يتبع إعداد الهاتف تلقائياً (فاتح أو داكن). إعدادات اللغة وحفظ المحادثات ستضاف ضمن تطوير المرحلة التالية."; "سجل المحادثات" -> "سيظهر هنا سجل المحادثات بعد إضافة التخزين المحلي في المرحلة التالية."; "البحث في المحادثات" -> "سيضاف البحث عندما نكمل حفظ المحادثات محلياً."; "المحادثات المحفوظة" -> "ستظهر هنا المحادثات التي تحفظها للرجوع إليها."; else -> "هذه واجهة المحادثة — الإملاء الصوتي يملأ حقل الكتابة ولا يرسل الرسالة تلقائياً." }) },
-                    confirmButton = { TextButton(onClick = { showInfo = false }) { Text("حسناً") } }
-                )
+private fun pageTitle(page: DrawerPage) = when (page) {
+    DrawerPage.CHAT -> "العقل الوكيل"
+    DrawerPage.SEARCH -> "البحث في المحادثات"
+    DrawerPage.HISTORY -> "سجل المحادثات"
+    DrawerPage.SAVED -> "المحادثات المحفوظة"
+    DrawerPage.SETTINGS -> "الإعدادات"
+    DrawerPage.HELP -> "المساعدة ومعلومات التطبيق"
+}
+
+@Composable
+private fun EmptyPanel(message: String) {
+    Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
+        Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+private fun ThreadRow(thread: ChatThread, onClick: () -> Unit, onSave: () -> Unit) {
+    Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
+        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(vertical = 5.dp)) {
+                Text(thread.title, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text("${thread.messages.size} رسالة", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
             }
-            }
+            IconButton(onClick = onSave) { Icon(if (thread.saved) Icons.Default.Bookmark else Icons.Default.BookmarkBorder, contentDescription = "تبديل الحفظ") }
         }
     }
 }
 
 @Composable
+private fun HelpCard(title: String, body: String) {
+    Card { Column(Modifier.padding(14.dp)) { Text(title, fontWeight = FontWeight.SemiBold); Spacer(Modifier.height(5.dp)); Text(body, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp) } }
+}
+
+@Composable
 private fun MessageBubble(message: ChatMessage) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (message.fromUser) Arrangement.Start else Arrangement.End,
-        verticalAlignment = Alignment.Top
-    ) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.fromUser) Arrangement.Start else Arrangement.End, verticalAlignment = Alignment.Top) {
         if (message.fromUser) {
-            Surface(
-                color = MaterialTheme.colorScheme.primary,
-                shape = RoundedCornerShape(topStart = 22.dp, topEnd = 7.dp, bottomEnd = 22.dp, bottomStart = 22.dp),
-                modifier = Modifier.widthInCompat(0.86f)
-            ) {
+            Surface(color = MaterialTheme.colorScheme.primary, shape = RoundedCornerShape(topStart = 22.dp, topEnd = 7.dp, bottomEnd = 22.dp, bottomStart = 22.dp), modifier = Modifier.fillMaxWidth(0.86f)) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    if (!message.text.isBlank()) Text(message.text, color = Color.White, fontSize = 16.sp, lineHeight = 25.sp)
-                    message.attachment?.let {
-                        Text("📎 $it", color = Color.White.copy(alpha = 0.9f), fontSize = 13.sp, modifier = Modifier.padding(top = 5.dp))
-                    }
+                    if (message.text.isNotBlank()) Text(message.text, color = Color.White, fontSize = 16.sp, lineHeight = 25.sp)
+                    message.attachment?.let { Text("📎 $it", color = Color.White.copy(alpha = 0.9f), fontSize = 13.sp, modifier = Modifier.padding(top = 5.dp)) }
                 }
             }
         } else {
@@ -373,66 +336,24 @@ private fun MessageBubble(message: ChatMessage) {
 }
 
 @Composable
-private fun Composer(
-    input: String,
-    onInputChange: (String) -> Unit,
-    onSend: () -> Unit,
-    onPlus: () -> Unit,
-    onMic: () -> Unit,
-    attachment: String?,
-    onRemoveAttachment: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.background,
-        tonalElevation = 3.dp,
-        modifier = modifier.fillMaxWidth()
-    ) {
+private fun Composer(input: String, onInputChange: (String) -> Unit, onSend: () -> Unit, onPlus: () -> Unit, onMic: () -> Unit, attachment: String?, onRemoveAttachment: () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.background, tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)) {
             if (attachment != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Default.AttachFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Row(Modifier.fillMaxWidth().padding(bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.AttachFile, null, tint = MaterialTheme.colorScheme.primary)
                     Text(attachment, modifier = Modifier.weight(1f), fontSize = 13.sp)
-                    IconButton(onClick = onRemoveAttachment) {
-                        Icon(Icons.Default.Close, contentDescription = "إزالة المرفق")
-                    }
+                    IconButton(onClick = onRemoveAttachment) { Icon(Icons.Default.Close, contentDescription = "إزالة المرفق") }
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                IconButton(
-                    onClick = onPlus,
-                    modifier = Modifier.size(48.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = "إضافة مرفق", tint = MaterialTheme.colorScheme.onSurface)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                IconButton(onClick = onPlus, modifier = Modifier.size(48.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)) {
+                    Icon(Icons.Default.Add, contentDescription = "إضافة مرفق")
                 }
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = onInputChange,
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("اكتب رسالتك هنا...") },
-                    shape = RoundedCornerShape(28.dp),
-                    maxLines = 5,
-                    trailingIcon = {
-                        IconButton(onClick = onMic) {
-                            Icon(Icons.Default.Mic, contentDescription = "الإملاء الصوتي", tint = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                )
-                IconButton(
-                    onClick = onSend,
-                    enabled = input.isNotBlank() || attachment != null,
-                    modifier = Modifier.size(48.dp).background(
-                        if (input.isNotBlank() || attachment != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                        CircleShape
-                    )
-                ) {
+                OutlinedTextField(value = input, onValueChange = onInputChange, modifier = Modifier.weight(1f), placeholder = { Text("اكتب رسالتك هنا...") }, shape = RoundedCornerShape(28.dp), maxLines = 5, trailingIcon = {
+                    IconButton(onClick = onMic) { Icon(Icons.Default.Mic, contentDescription = "الإملاء الصوتي", tint = MaterialTheme.colorScheme.primary) }
+                })
+                IconButton(onClick = onSend, enabled = input.isNotBlank() || attachment != null, modifier = Modifier.size(48.dp).background(if (input.isNotBlank() || attachment != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant, CircleShape)) {
                     Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "إرسال", tint = Color.White)
                 }
             }
@@ -441,19 +362,6 @@ private fun Composer(
 }
 
 @Composable
-private fun AttachmentRow(
-    title: String,
-    subtitle: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    onClick: () -> Unit
-) {
-    androidx.compose.material3.ListItem(
-        headlineContent = { Text(title, fontWeight = FontWeight.SemiBold) },
-        supportingContent = { Text(subtitle, fontSize = 12.sp) },
-        leadingContent = { Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 8.dp),
-        trailingContent = {}
-    )
+private fun AttachmentRow(title: String, subtitle: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    ListItem(headlineContent = { Text(title, fontWeight = FontWeight.SemiBold) }, supportingContent = { Text(subtitle, fontSize = 12.sp) }, leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) }, modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 8.dp))
 }
-
-private fun Modifier.widthInCompat(fraction: Float): Modifier = this.fillMaxWidth(fraction)

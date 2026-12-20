@@ -1,406 +1,221 @@
-package com.mawaqiti.chatgptnative
+package com.mawaqiti.claudeclient
 
 import android.app.Activity
-import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
-import android.view.Gravity
-import android.view.View
+import android.text.InputType
 import android.widget.*
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.net.ServerSocket
-import java.net.URL
-import java.net.URLEncoder
-import java.security.MessageDigest
-import java.security.SecureRandom
-import java.util.concurrent.Executors
-import javax.net.ssl.HttpsURLConnection
-import android.util.Base64
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import android.util.Log
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.MediaType.Companion.toMediaType
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
+    private val http = OkHttpClient.Builder().connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS).callTimeout(200, TimeUnit.SECONDS).build()
     private lateinit var status: TextView
+    private lateinit var keyInput: EditText
     private lateinit var modelSpinner: Spinner
-    private lateinit var chat: TextView
     private lateinit var prompt: EditText
+    private lateinit var chat: TextView
+    private lateinit var refreshButton: Button
     private lateinit var sendButton: Button
-    private lateinit var loginButton: Button
     private val models = mutableListOf<String>()
-    private val liteModels = mutableSetOf<String>()
-    private var session: Session? = null
-    private val store by lazy { SecureSessionStore(this) }
-
-    data class Session(val access: String, val refresh: String?, val idToken: String?, val accountId: String, val expiresAt: Long)
+    private val store by lazy { SecureKeyStore(this) }
+    private var apiKey: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
-        session = store.read()
-        if (session != null) {
-            status.text = "الجلسة محفوظة — جارٍ فحص اتصال الحساب..."
-            loadModels()
-        } else {
-            status.text = "غير متصل. سجّل الدخول بحساب ChatGPT."
-        }
+        apiKey = store.read()
+        if (!apiKey.isNullOrBlank()) {
+            keyInput.setText(apiKey)
+            status.text = "تم العثور على مفتاح محفوظ محلياً. حدّث قائمة النماذج للاختبار."
+        } else status.text = "أدخل مفتاح Claude API من Claude Console لبدء الاختبار."
     }
 
     private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(20, 24, 20, 16)
+            setPadding(20, 22, 20, 16)
             setBackgroundColor(Color.rgb(16, 24, 39))
         }
-        fun label(text: String, size: Float, color: Int = Color.WHITE): TextView =
-            TextView(this).apply { this.text = text; textSize = size; setTextColor(color); setPadding(0, 8, 0, 8) }
-        root.addView(label("مساعد ChatGPT", 25f))
-        root.addView(label("تسجيل دخول OAuth • اكتشاف النماذج • اختبار الرد", 13f, Color.LTGRAY))
-        status = label("جارٍ التهيئة...", 14f, Color.rgb(147, 197, 253))
+        fun label(value: String, size: Float, color: Int = Color.WHITE) =
+            TextView(this).apply { text = value; textSize = size; setTextColor(color); setPadding(0, 7, 0, 7) }
+        root.addView(label("مختبر Claude", 25f))
+        root.addView(label("اكتشاف النماذج • اختبار الرد • قياس HTTP", 13f, Color.LTGRAY))
+        root.addView(label("تنبيه: تسجيل الدخول إلى Claude.ai لا يمنح تطبيقاً خارجياً صلاحية استخدام اشتراك Pro/Max. هذا المختبر يستخدم Claude API بمفتاحك وفوترة Console.", 12f, Color.rgb(251,191,36)))
+        status = label("جارٍ التهيئة...", 14f, Color.rgb(147,197,253))
         root.addView(status)
-        loginButton = Button(this).apply { text = "تسجيل الدخول بحساب ChatGPT"; setOnClickListener { beginLogin() } }
-        root.addView(loginButton)
-        root.addView(label("النموذج المتاح في حسابك", 15f))
-        modelSpinner = Spinner(this)
-        root.addView(modelSpinner)
-        val refresh = Button(this).apply { text = "تحديث قائمة النماذج"; setOnClickListener { loadModels() } }
-        root.addView(refresh)
-        root.addView(label("المحادثة / نتيجة الفحص", 16f))
-        chat = label("بعد الاتصال اختر نموذجاً وأرسل رسالة اختبار.", 14f)
-        chat.setTextColor(Color.WHITE)
-        val scroll = ScrollView(this).apply { addView(chat) }
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        prompt = EditText(this).apply {
-            hint = "اكتب رسالة للنموذج..."
+        keyInput = EditText(this).apply {
+            hint = "مفتاح Claude API (sk-ant-...)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
-            setBackgroundColor(Color.rgb(31, 41, 55))
+            setBackgroundColor(Color.rgb(31,41,55))
+        }
+        root.addView(keyInput, LinearLayout.LayoutParams(-1, -2))
+        root.addView(Button(this).apply {
+            text = "حفظ المفتاح مشفراً على الهاتف"
+            setOnClickListener {
+                val key = keyInput.text.toString().trim()
+                if (!key.startsWith("sk-ant-")) { keyInput.error = "صيغة المفتاح غير صحيحة"; return@setOnClickListener }
+                store.write(key); apiKey = key
+                status.text = "تم حفظ المفتاح مشفراً باستخدام Android Keystore."
+                Toast.makeText(this@MainActivity, "تم الحفظ على هذا الجهاز", Toast.LENGTH_SHORT).show()
+            }
+        })
+        refreshButton = Button(this).apply { text = "اكتشاف النماذج المتاحة"; setOnClickListener { loadModels() } }
+        root.addView(refreshButton)
+        root.addView(label("النموذج المتاح عبر API", 15f))
+        modelSpinner = Spinner(this); root.addView(modelSpinner)
+        root.addView(label("رسالة الاختبار", 15f))
+        prompt = EditText(this).apply {
+            hint = "اكتب سؤالاً إلى Claude..."
+            setText("مرحباً، عرّف بنفسك باختصار.")
+            setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
+            setBackgroundColor(Color.rgb(31,41,55))
         }
         root.addView(prompt)
-        sendButton = Button(this).apply {
-            text = "إرسال الطلب وفحص الرد"
-            setOnClickListener { sendMessage() }
-        }
+        sendButton = Button(this).apply { text = "إرسال السؤال واستلام الرد"; setOnClickListener { sendMessage() } }
         root.addView(sendButton)
+        chat = label("نتيجة الفحص ستظهر هنا.", 14f)
+        root.addView(ScrollView(this).apply { addView(chat) }, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
     }
 
-    private fun beginLogin() {
-        loginButton.isEnabled = false
-        status.text = "يتم فتح صفحة OpenAI الآمنة..."
-        worker.execute {
-            try {
-                val verifier = randomUrl(48)
-                val challenge = Base64.encodeToString(
-                    MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(StandardCharsets.US_ASCII)),
-                    Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
-                )
-                val stateValue = randomUrl(24)
-                val redirect = "http://localhost:1455/auth/callback"
-                val query = listOf(
-                    "response_type" to "code",
-                    "client_id" to CLIENT_ID,
-                    "redirect_uri" to redirect,
-                    "scope" to "openid profile email offline_access",
-                    "state" to stateValue,
-                    "code_challenge" to challenge,
-                    "code_challenge_method" to "S256",
-                    "id_token_add_organizations" to "true",
-                    "codex_cli_simplified_flow" to "true"
-                ).joinToString("&") { enc(it.first) + "=" + enc(it.second) }
-                val authUrl = "https://auth.openai.com/oauth/authorize?$query"
-                val server = ServerSocket(1455, 1, java.net.InetAddress.getByName("127.0.0.1"))
-                runOnUiThread {
-                    status.text = "أكمل تسجيل الدخول في المتصفح؛ سيعود التطبيق تلقائياً."
-                    startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(authUrl)))
-                }
-                server.soTimeout = 240_000
-                val socket = server.accept()
-                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8))
-                val requestLine = reader.readLine() ?: throw Exception("لم يصل رد تسجيل الدخول")
-                while (true) { val line = reader.readLine() ?: break; if (line.isEmpty()) break }
-                val target = requestLine.split(" ").getOrNull(1) ?: ""
-                val uri = android.net.Uri.parse("http://127.0.0.1$target")
-                val code = uri.getQueryParameter("code")
-                val returnedState = uri.getQueryParameter("state")
-                val oauthError = uri.getQueryParameter("error_description") ?: uri.getQueryParameter("error")
-                val html = if (code != null) "تم استلام رد تسجيل الدخول. يمكنك العودة إلى التطبيق." else "فشل تسجيل الدخول: ${oauthError ?: "لم يصل رمز التفويض"}"
-                val bytes = "<html><meta charset=utf-8><body style='font-family:sans-serif;text-align:center;padding:40px'><h2>$html</h2></body></html>".toByteArray()
-                socket.getOutputStream().apply {
-                    write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
-                    write(bytes); flush()
-                }
-                socket.close(); server.close()
-                if (code == null) throw Exception(oauthError ?: "لم يتم استلام رمز الدخول")
-                if (returnedState != stateValue) throw Exception("فشل التحقق الأمني من state")
-                val token = exchangeCode(code, verifier, redirect)
-                val account = accountId(token.optString("id_token"), token.optString("access_token"))
-                    ?: throw Exception("لم يتم العثور على معرّف حساب ChatGPT في بيانات OAuth")
-                val newSession = Session(
-                    token.getString("access_token"),
-                    token.optString("refresh_token").takeIf { it.isNotBlank() },
-                    token.optString("id_token").takeIf { it.isNotBlank() },
-                    account,
-                    System.currentTimeMillis() + token.optLong("expires_in", 3600) * 1000
-                )
-                store.write(newSession)
-                session = newSession
-                runOnUiThread {
-                    loginButton.isEnabled = true
-                    status.text = "تم تسجيل الدخول بنجاح. جارٍ تحميل النماذج..."
-                    loadModels()
-                }
-            } catch (e: Exception) {
-                Log.e("ChatGPTNative", "OAuth failed", e)
-                runOnUiThread { loginButton.isEnabled = true; status.text = "فشل تسجيل الدخول: ${safeError(e)}" }
-            }
-        }
-    }
-
-    private fun exchangeCode(code: String, verifier: String, redirect: String): JSONObject {
-        val body = "grant_type=authorization_code&code=${enc(code)}&redirect_uri=${enc(redirect)}&client_id=${enc(CLIENT_ID)}&code_verifier=${enc(verifier)}"
-        return requestJson("https://auth.openai.com/oauth/token", "POST", body, null, mapOf("Content-Type" to "application/x-www-form-urlencoded"))
-    }
-
-    private fun refreshSession(): Session {
-        val old = session ?: throw Exception("الحساب غير متصل")
-        val refresh = old.refresh ?: throw Exception("لا يوجد refresh token؛ أعد تسجيل الدخول")
-        val body = JSONObject().put("grant_type", "refresh_token").put("refresh_token", refresh).put("client_id", CLIENT_ID).toString()
-        val json = requestJson("https://auth.openai.com/oauth/token", "POST", body, null, mapOf("Content-Type" to "application/json"))
-        val access = json.getString("access_token")
-        val id = json.optString("id_token").takeIf { it.isNotBlank() } ?: old.idToken
-        val account = accountId(id, access) ?: old.accountId
-        val updated = Session(access, json.optString("refresh_token").takeIf { it.isNotBlank() } ?: refresh, id, account,
-            System.currentTimeMillis() + json.optLong("expires_in", 3600) * 1000)
-        session = updated; store.write(updated)
-        return updated
-    }
-
-    private fun authorizedRequest(url: String, method: String = "GET", body: String? = null): JSONObject {
-        var auth = session ?: throw Exception("سجّل الدخول أولاً")
-        if (auth.expiresAt < System.currentTimeMillis() + 60_000 && auth.refresh != null) auth = refreshSession()
-        fun call(s: Session) = requestJson(url, method, body, s, mapOf("Content-Type" to "application/json", "Accept" to "application/json"))
-        return try { call(auth) } catch (e: HttpFailure) {
-            if (e.code == 401) call(refreshSession()) else throw e
-        }
-    }
-
-    private fun requestJson(url: String, method: String, body: String?, auth: Session?, extra: Map<String,String>): JSONObject {
-        val conn = (URL(url).openConnection() as HttpsURLConnection).apply {
-            requestMethod = method; connectTimeout = 25_000; readTimeout = 120_000
-            setRequestProperty("User-Agent", "openai-codex/0.144.1")
-            extra.forEach { (k,v) -> setRequestProperty(k,v) }
-            if (auth != null) {
-                setRequestProperty("Authorization", "Bearer ${auth.access}")
-                setRequestProperty("chatgpt-account-id", auth.accountId)
-            }
-            if (body != null) { doOutput = true; outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) } }
-        }
-        val code = conn.responseCode
-        val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
-        conn.disconnect()
-        if (code !in 200..299) throw HttpFailure(code, extractError(text, code))
-        return JSONObject(text)
-    }
-
     private fun loadModels() {
-        if (session == null) { status.text = "سجّل الدخول أولاً"; return }
-        status.text = "جارٍ جلب النماذج المتاحة من حسابك..."
+        val key = keyInput.text.toString().trim().ifBlank { apiKey.orEmpty() }
+        if (!key.startsWith("sk-ant-")) { keyInput.error = "أدخل مفتاح API أولاً"; return }
+        apiKey = key
+        status.text = "جارٍ جلب قائمة النماذج من Anthropic..."
+        refreshButton.isEnabled = false
         worker.execute {
             try {
-                val version = try {
-                    val reg = requestJson("https://registry.npmjs.org/@openai/codex/latest", "GET", null, null, mapOf("Accept" to "application/json"))
-                    reg.optString("version").takeIf { it.matches(Regex("\\d+\\.\\d+\\.\\d+")) } ?: FALLBACK_VERSION
-                } catch (_: Exception) { FALLBACK_VERSION }
-                val json = authorizedRequest("$CODEX_BASE/models?client_version=${enc(version)}")
-                val array = json.optJSONArray("models") ?: throw Exception("استجابة قائمة النماذج غير صالحة")
                 val found = mutableListOf<String>()
-                for (i in 0 until array.length()) {
-                    val item = array.optJSONObject(i) ?: continue
-                    val slug = item.optString("slug")
-                    val visibility = item.optString("visibility")
-                    if (slug.isNotBlank() && item.opt("supported_in_api") != false && (visibility.isBlank() || visibility == "list")) found.add(slug)
-                }
-                if (found.isEmpty()) throw Exception("لم يرجع الحساب نماذج متاحة")
-                models.clear(); models.addAll(found.distinct().sorted())
-                liteModels.clear()
-                for (i in 0 until array.length()) { val item = array.optJSONObject(i) ?: continue; if (item.optBoolean("use_responses_lite", false)) liteModels.add(item.optString("slug")) }
+                var page: String? = null
+                var pages = 0
+                do {
+                    var url = "https://api.anthropic.com/v1/models?limit=100"
+                    if (!page.isNullOrBlank()) url += "&page_token=" + URLEncoder.encode(page, "UTF-8")
+                    val json = apiRequest(url, "GET", null, key)
+                    val arr = json.optJSONArray("data") ?: JSONArray()
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optJSONObject(i)?.optString("id").orEmpty()
+                        if (id.isNotBlank()) found.add(id)
+                    }
+                    page = json.optString("next_page").takeIf { it.isNotBlank() && it != "null" }
+                    pages++
+                } while (page != null && pages < 10)
+                if (found.isEmpty()) throw Exception("لم يرجع API أي نموذج لهذا المفتاح.")
+                models.clear(); models.addAll(found.distinct())
                 runOnUiThread {
                     modelSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, models)
-                    status.text = "الاتصال ناجح • تم اكتشاف ${models.size} نموذجاً من حسابك"
-                    chat.text = "نجح فحص الحساب وقائمة النماذج. اختر نموذجاً وأرسل طلب اختبار."
+                    status.text = "نجح الاتصال • " + models.size + " نموذج متاح عبر API"
+                    chat.text = "اكتشاف النماذج ناجح. اختر نموذجاً وأرسل رسالة اختبار."
                 }
             } catch (e: Exception) {
-                runOnUiThread { status.text = "تعذر جلب النماذج: ${safeError(e)}" }
-            }
+                runOnUiThread { status.text = "فشل اكتشاف النماذج: " + safe(e) }
+            } finally { runOnUiThread { refreshButton.isEnabled = true } }
         }
     }
 
     private fun sendMessage() {
-        val text = prompt.text.toString().trim()
-        if (text.isEmpty()) { prompt.error = "اكتب رسالة أولاً"; return }
-        if (models.isEmpty()) { status.text = "حمّل النماذج أولاً"; return }
-        val model = modelSpinner.selectedItem?.toString() ?: return
-        sendButton.isEnabled = false
-        chat.text = "أُرسل الطلب إلى $model ...\n"
+        val key = keyInput.text.toString().trim().ifBlank { apiKey.orEmpty() }
+        val question = prompt.text.toString().trim()
+        val model = modelSpinner.selectedItem?.toString()
+        if (!key.startsWith("sk-ant-")) { keyInput.error = "أدخل مفتاح API أولاً"; return }
+        if (question.isBlank()) { prompt.error = "اكتب سؤالاً"; return }
+        if (model.isNullOrBlank()) { status.text = "اكتشف النماذج أولاً"; return }
+        apiKey = key; sendButton.isEnabled = false
+        chat.text = "جارٍ إرسال السؤال إلى " + model + "..."
         worker.execute {
             try {
-                var auth = session ?: throw Exception("سجّل الدخول أولاً")
-                if (auth.expiresAt < System.currentTimeMillis() + 60_000 && auth.refresh != null) auth = refreshSession()
-                val body = JSONObject()
-                    .put("model", model)
-                    .put("instructions", "")
-                    .put("input", JSONArray().put(JSONObject().put("role", "user").put("content", JSONArray().put(JSONObject().put("type", "input_text").put("text", text)))))
-                    .put("stream", true)
-                    .put("store", false)
-                // Match main/packages/core/src/runtime.ts applyModelDefaults():
-                // Responses-Lite models require reasoning.context=all_turns.
-                if (liteModels.contains(model)) {
-                    body.put("reasoning", JSONObject().put("context", "all_turns"))
-                    body.put("include", JSONArray().put("reasoning.encrypted_content"))
-                    body.put("parallel_tool_calls", false)
+                val body = JSONObject().put("model", model).put("max_tokens", 1024)
+                    .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", question)))
+                val json = apiRequest("https://api.anthropic.com/v1/messages", "POST", body.toString(), key)
+                val content = json.optJSONArray("content") ?: JSONArray()
+                val answer = buildString {
+                    for (i in 0 until content.length()) {
+                        val item = content.optJSONObject(i) ?: continue
+                        if (item.optString("type") == "text") append(item.optString("text"))
+                    }
                 }
-                var response = codexResponse(auth, body)
-                if (response.first == 401) {
-                    auth = refreshSession()
-                    response = codexResponse(auth, body)
-                }
-                if (response.first !in 200..299) throw HttpFailure(response.first, extractError(response.second, response.first))
-                val answer = parseSse(response.second)
+                if (answer.isBlank()) throw Exception("استلمنا استجابة ناجحة لكن لم نجد نصاً في content.")
+                val usage = json.optJSONObject("usage")
                 runOnUiThread {
-                    chat.text = "النموذج: $model\n\nالرد:\n$answer\n\n[نجح إرسال الطلب واستلام الرد]"
-                    status.text = "اختبار ناجح • HTTP 200 • ${answer.length} حرفاً مستلماً"
+                    chat.text = "النموذج: " + model + "\nHTTP: 200\n\nالرد:\n" + answer +
+                        "\n\n[نجح إرسال الطلب واستلام الرد]\n\nاستهلاك الرموز: إدخال " +
+                        (usage?.optInt("input_tokens") ?: 0) + " • إخراج " + (usage?.optInt("output_tokens") ?: 0)
+                    status.text = "اختبار ناجح • HTTP 200 • " + answer.length + " حرفاً مستلماً"
                 }
             } catch (e: Exception) {
-                runOnUiThread { chat.text = "فشل الاختبار:\n${safeError(e)}"; status.text = "تعذر إكمال الطلب" }
+                runOnUiThread { chat.text = "فشل الاختبار:\n" + safe(e); status.text = "تعذر إكمال طلب Claude" }
             } finally { runOnUiThread { sendButton.isEnabled = true } }
         }
     }
 
-    private fun codexResponse(auth: Session, body: JSONObject): Pair<Int,String> {
-        val conn = (URL("$CODEX_BASE/responses").openConnection() as HttpsURLConnection).apply {
-            requestMethod = "POST"; connectTimeout = 25_000; readTimeout = 180_000; doOutput = true
-            setRequestProperty("Authorization", "Bearer ${auth.access}")
-            setRequestProperty("chatgpt-account-id", auth.accountId)
-            setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("Accept", "text/event-stream")
-            setRequestProperty("User-Agent", "openai-codex/0.144.1")
-            if (liteModels.contains(body.optString("model"))) setRequestProperty("x-openai-internal-codex-responses-lite", "true")
-        }
-        conn.outputStream.use { it.write(body.toString().toByteArray(StandardCharsets.UTF_8)) }
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val result = stream?.bufferedReader()?.use { it.readText() } ?: ""
-        conn.disconnect()
-        return code to result
-    }
-
-    private fun parseSse(raw: String): String {
-        val out = StringBuilder()
-        raw.lineSequence().filter { it.startsWith("data:") }.forEach { line ->
-            val data = line.removePrefix("data:").trim()
-            if (data.isBlank() || data == "[DONE]") return@forEach
-            try {
-                val obj = JSONObject(data)
-                when (obj.optString("type")) {
-                    "response.output_text.delta" -> out.append(obj.optString("delta"))
-                    "response.completed" -> {
-                        val response = obj.optJSONObject("response")
-                        val output = response?.optJSONArray("output")
-                        if (out.isEmpty() && output != null) {
-                            for (i in 0 until output.length()) {
-                                val content = output.optJSONObject(i)?.optJSONArray("content") ?: continue
-                                for (j in 0 until content.length()) {
-                                    val part = content.optJSONObject(j)
-                                    if (part?.optString("type") == "output_text") out.append(part.optString("text"))
-                                }
-                            }
-                        }
-                    }
-                    "error", "response.failed" -> throw Exception(obj.toString())
-                }
-            } catch (e: Exception) {
-                if (e.message?.startsWith("{") == true) throw e
+    private fun apiRequest(url: String, method: String, body: String?, key: String): JSONObject {
+        val builder = Request.Builder().url(url).header("x-api-key", key)
+            .header("anthropic-version", "2023-06-01").header("Accept", "application/json")
+        if (method == "POST") builder.post((body ?: "{}").toRequestBody("application/json; charset=utf-8".toMediaType()))
+        else builder.get()
+        http.newCall(builder.build()).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val message = try { JSONObject(raw).optJSONObject("error")?.optString("message") ?: raw }
+                    catch (_: Exception) { raw }
+                throw HttpFailure(response.code, message.take(500))
             }
+            return JSONObject(raw)
         }
-        if (out.isEmpty()) throw Exception("وصلت استجابة لكن لم أستطع استخراج نص الرد. راجع تفاصيل SSE في السجل.")
-        return out.toString()
     }
 
-    private fun accountId(vararg tokens: String?): String? {
-        for (token in tokens) {
-            if (token.isNullOrBlank()) continue
-            try {
-                val payload = token.split(".").getOrNull(1) ?: continue
-                val decoded = Base64.decode(payload.replace('-', '+').replace('_', '/'), Base64.URL_SAFE or Base64.NO_WRAP)
-                val claims = JSONObject(String(decoded, StandardCharsets.UTF_8))
-                val auth = claims.optJSONObject("https://api.openai.com/auth")
-                val id = auth?.optString("chatgpt_account_id")?.takeIf { it.isNotBlank() }
-                    ?: claims.optString("chatgpt_account_id").takeIf { it.isNotBlank() }
-                    ?: claims.optJSONArray("organizations")?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
-                if (id != null) return id
-            } catch (_: Exception) {}
-        }
-        return null
-    }
-
-    private fun randomUrl(bytes: Int): String {
-        val b = ByteArray(bytes); SecureRandom().nextBytes(b)
-        return Base64.encodeToString(b, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-    }
-    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
-    private fun extractError(body: String, code: Int): String = try {
-        val o = JSONObject(body); o.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
-            ?: o.optString("detail").takeIf { it.isNotBlank() } ?: "HTTP $code: $body"
-    } catch (_: Exception) { "HTTP $code: ${body.take(500)}" }
-    private fun safeError(e: Exception) = (e.message ?: e.javaClass.simpleName).take(350)
-    private class HttpFailure(val code: Int, message: String): Exception(message)
-
-    override fun onDestroy() { super.onDestroy(); worker.shutdownNow() }
-
-    companion object {
-        const val CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
-        const val CODEX_BASE = "https://chatgpt.com/backend-api/codex"
-        const val FALLBACK_VERSION = "0.144.1"
+    private fun safe(e: Exception) = (e.message ?: e.javaClass.simpleName).take(500)
+    private class HttpFailure(code: Int, message: String) : Exception("HTTP " + code + ": " + message)
+    override fun onDestroy() {
+        super.onDestroy()
+        worker.shutdownNow()
+        http.dispatcher.executorService.shutdown()
     }
 }
 
-private class SecureSessionStore(private val activity: Activity) {
-    private val prefs = activity.getSharedPreferences("oauth_secure", Activity.MODE_PRIVATE)
-    private val alias = "chatgpt_native_session_key"
+private class SecureKeyStore(private val activity: Activity) {
+    private val prefs = activity.getSharedPreferences("claude_api_secure", Activity.MODE_PRIVATE)
+    private val alias = "claude_api_key_aes_gcm"
     private fun key(): SecretKey {
         val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val existing = ks.getKey(alias, null) as? SecretKey
-        if (existing != null) return existing
+        (ks.getKey(alias, null) as? SecretKey)?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         generator.init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).setRandomizedEncryptionRequired(true).build())
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(true).build())
         return generator.generateKey()
     }
-    fun write(s: MainActivity.Session) {
-        val json = JSONObject().put("access", s.access).put("refresh", s.refresh).put("id", s.idToken)
-            .put("account", s.accountId).put("expires", s.expiresAt).toString().toByteArray(StandardCharsets.UTF_8)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        val encrypted = cipher.doFinal(json)
+    fun write(value: String) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(Cipher.ENCRYPT_MODE, key())
+        val encrypted = cipher.doFinal(value.toByteArray(StandardCharsets.UTF_8))
         prefs.edit().putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
             .putString("data", Base64.encodeToString(encrypted, Base64.NO_WRAP)).apply()
     }
-    fun read(): MainActivity.Session? = try {
+    fun read(): String? = try {
         val iv = Base64.decode(prefs.getString("iv", null), Base64.NO_WRAP)
         val data = Base64.decode(prefs.getString("data", null), Base64.NO_WRAP)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
-        val o = JSONObject(String(cipher.doFinal(data), StandardCharsets.UTF_8))
-        MainActivity.Session(o.getString("access"), o.optString("refresh").takeIf { it.isNotBlank() },
-            o.optString("id").takeIf { it.isNotBlank() }, o.getString("account"), o.getLong("expires"))
+        String(cipher.doFinal(data), StandardCharsets.UTF_8)
     } catch (_: Exception) { null }
 }

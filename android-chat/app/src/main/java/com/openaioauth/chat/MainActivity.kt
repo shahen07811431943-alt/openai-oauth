@@ -173,7 +173,7 @@ private fun ChatApp() {
             // The root consumes the larger of the keyboard and system-navigation insets.
             // The composer itself receives no extra IME/navigation padding, preventing a double lift.
             ModalNavigationDrawer(
-                modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
+                modifier = Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars).union(WindowInsets.ime)),
                 drawerState = drawerState,
                 drawerContent = {
                     ModalDrawerSheet(modifier = Modifier.fillMaxHeight().width(310.dp)) {

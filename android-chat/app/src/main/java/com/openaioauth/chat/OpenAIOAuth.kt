@@ -1,0 +1,163 @@
+package com.openaioauth.chat
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.util.Base64
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.URL
+import java.net.URLEncoder
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONObject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+internal data class OAuthSession(val accessToken: String, val refreshToken: String?, val idToken: String?, val accountId: String?)
+
+internal object OpenAIOAuth {
+    private const val CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
+    private const val REDIRECT_URI = "http://localhost:1455/auth/callback"
+    private const val TOKEN_URL = "https://auth.openai.com/oauth/token"
+    private const val PREFS = "secure_openai_auth"
+    private const val KEY_ALIAS = "openai_oauth_session_key"
+
+    fun currentAccount(context: Context): String? = readSession(context)?.accountId
+
+    fun logout(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
+    suspend fun login(context: Context): OAuthSession = withContext(Dispatchers.IO) {
+        val verifier = randomUrlSafe(32)
+        val state = randomUrlSafe(24)
+        val challenge = Base64.encodeToString(
+            MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)),
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+        )
+        val authUri = Uri.parse("https://auth.openai.com/oauth/authorize").buildUpon()
+            .appendQueryParameter("response_type", "code")
+            .appendQueryParameter("client_id", CLIENT_ID)
+            .appendQueryParameter("redirect_uri", REDIRECT_URI)
+            .appendQueryParameter("scope", "openid profile email offline_access")
+            .appendQueryParameter("state", state)
+            .appendQueryParameter("code_challenge", challenge)
+            .appendQueryParameter("code_challenge_method", "S256")
+            .appendQueryParameter("id_token_add_organizations", "true")
+            .appendQueryParameter("codex_cli_simplified_flow", "true")
+            .build()
+
+        val server = ServerSocket(1455, 1, InetAddress.getByName("127.0.0.1"))
+        try {
+            server.soTimeout = 300_000
+            val browser = Intent(Intent.ACTION_VIEW, authUri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(browser)
+            val socket = server.accept()
+            val request = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8)).readLine().orEmpty()
+            val target = request.split(" ").getOrNull(1).orEmpty()
+            val callback = Uri.parse("http://localhost:1455$target")
+            val returnedState = callback.getQueryParameter("state")
+            val code = callback.getQueryParameter("code")
+            val error = callback.getQueryParameter("error")
+            val html = if (code != null && returnedState == state) {
+                "<html><meta name='viewport' content='width=device-width'><body style='font-family:sans-serif;text-align:center;padding:32px'><h2>تم تسجيل الدخول</h2><p>يمكنك العودة إلى تطبيق العقل الوكيل.</p></body></html>"
+            } else {
+                "<html><body><h3>تعذر إكمال تسجيل الدخول. يمكنك العودة إلى التطبيق.</h3></body></html>"
+            }
+            val body = html.toByteArray(Charsets.UTF_8)
+            socket.getOutputStream().write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.UTF_8))
+            socket.getOutputStream().write(body)
+            socket.close()
+            if (error != null) throw IllegalStateException("رفض مزود تسجيل الدخول الطلب: $error")
+            if (code.isNullOrBlank() || returnedState != state) throw IllegalStateException("تعذر التحقق من استجابة تسجيل الدخول (state).")
+            val form = listOf(
+                "grant_type" to "authorization_code",
+                "code" to code,
+                "redirect_uri" to REDIRECT_URI,
+                "client_id" to CLIENT_ID,
+                "code_verifier" to verifier
+            ).joinToString("&") { "${enc(it.first)}=${enc(it.second)}" }
+            val response = (URL(TOKEN_URL).openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 20_000
+                readTimeout = 30_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+            }
+            response.outputStream.use { it.write(form.toByteArray(Charsets.UTF_8)) }
+            val status = response.responseCode
+            val raw = (if (status in 200..299) response.inputStream else response.errorStream).bufferedReader().use { it.readText() }
+            if (status !in 200..299) throw IllegalStateException("فشل تبادل رمز الدخول (HTTP $status): ${safeOAuthError(raw)}")
+            val json = JSONObject(raw)
+            val access = json.optString("access_token")
+            if (access.isBlank()) throw IllegalStateException("لم يرجع خادم المصادقة رمز وصول.")
+            val id = json.optString("id_token").takeIf { it.isNotBlank() }
+            val account = id?.let { accountIdFromJwt(it) } ?: accountIdFromJwt(access)
+            val session = OAuthSession(access, json.optString("refresh_token").takeIf { it.isNotBlank() }, id, account)
+            saveSession(context, session)
+            session
+        } finally {
+            try { server.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun randomUrlSafe(bytes: Int): String {
+        val data = ByteArray(bytes); SecureRandom().nextBytes(data)
+        return Base64.encodeToString(data, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    }
+    private fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
+    private fun accountIdFromJwt(token: String): String? = try {
+        val payload = token.split(".").getOrNull(1) ?: return null
+        val decoded = String(Base64.decode(payload, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING), Charsets.UTF_8)
+        val claims = JSONObject(decoded)
+        claims.optJSONObject("https://api.openai.com/auth")?.optString("chatgpt_account_id")?.takeIf { it.isNotBlank() }
+            ?: claims.optString("chatgpt_account_id").takeIf { it.isNotBlank() }
+            ?: claims.optJSONArray("organizations")?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
+    } catch (_: Exception) { null }
+
+    private fun safeOAuthError(raw: String): String = try {
+        val json = JSONObject(raw)
+        json.optString("error_description").ifBlank { json.optString("error").ifBlank { "راجع إعدادات OAuth وURI العودة." } }.take(240)
+    } catch (_: Exception) { "راجع إعدادات OAuth وURI العودة." }
+
+    private fun key(): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = store.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+        val generator = KeyGenerator.getInstance("AES", "AndroidKeyStore")
+        generator.init(android.security.keystore.KeyGenParameterSpec.Builder(
+            KEY_ALIAS, android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT
+        ).setBlockModes("GCM").setEncryptionPaddings("NoPadding").setRandomizedEncryptionRequired(true).build())
+        return generator.generateKey()
+    }
+
+    private fun saveSession(context: Context, session: OAuthSession) {
+        val json = JSONObject().put("access", session.accessToken).put("refresh", session.refreshToken)
+            .put("id", session.idToken).put("account", session.accountId).toString().toByteArray(Charsets.UTF_8)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val encrypted = cipher.doFinal(json)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .putString("data", Base64.encodeToString(encrypted, Base64.NO_WRAP)).apply()
+    }
+
+    private fun readSession(context: Context): OAuthSession? = try {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val iv = Base64.decode(prefs.getString("iv", null), Base64.NO_WRAP)
+        val data = Base64.decode(prefs.getString("data", null), Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
+        val json = JSONObject(String(cipher.doFinal(data), Charsets.UTF_8))
+        OAuthSession(json.getString("access"), json.optString("refresh").takeIf { it.isNotBlank() },
+            json.optString("id").takeIf { it.isNotBlank() }, json.optString("account").takeIf { it.isNotBlank() })
+    } catch (_: Exception) { null }
+}

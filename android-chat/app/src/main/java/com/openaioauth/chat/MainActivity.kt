@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,6 +42,9 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
@@ -53,6 +57,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -68,6 +75,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,6 +90,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.platform.LocalContext
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 private data class ChatMessage(
     val text: String,
@@ -132,6 +141,10 @@ private fun ChatApp() {
             var input by remember { mutableStateOf("") }
             var showAttachments by remember { mutableStateOf(false) }
             var showInfo by remember { mutableStateOf(false) }
+            var drawerOpen by remember { mutableStateOf(false) }
+            var menuTitle by remember { mutableStateOf("معلومات التطبيق") }
+            val drawerState = androidx.compose.material3.rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
+            val scope = rememberCoroutineScope()
             var selectedAttachment by remember { mutableStateOf<String?>(null) }
             val listState = rememberLazyListState()
 
@@ -195,6 +208,37 @@ private fun ChatApp() {
                 if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
             }
 
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                drawerContent = {
+                    ModalDrawerSheet {
+                        Text("العقل الوكيل", modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 26.dp), fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                        Text("المراسلة", modifier = Modifier.padding(horizontal = 22.dp, vertical = 4.dp), color = MaterialTheme.colorScheme.primary, fontSize = 12.sp)
+                        Divider(modifier = Modifier.padding(vertical = 10.dp))
+                        NavigationDrawerItem(label = { Text("محادثة جديدة") }, selected = false, icon = { Icon(Icons.Default.ChatBubbleOutline, null) }, onClick = {
+                            messages.clear(); messages.add(ChatMessage("بدأت محادثة جديدة. كيف أستطيع مساعدتك؟", false)); input = ""; selectedAttachment = null
+                            scope.launch { drawerState.close() }
+                        })
+                        NavigationDrawerItem(label = { Text("البحث في المحادثات") }, selected = false, icon = { Icon(Icons.Default.Search, null) }, onClick = {
+                            menuTitle = "البحث في المحادثات"; showInfo = true; scope.launch { drawerState.close() }
+                        })
+                        NavigationDrawerItem(label = { Text("سجل المحادثات") }, selected = false, icon = { Icon(Icons.Default.History, null) }, onClick = {
+                            menuTitle = "سجل المحادثات"; showInfo = true; scope.launch { drawerState.close() }
+                        })
+                        NavigationDrawerItem(label = { Text("المحادثات المحفوظة") }, selected = false, icon = { Icon(Icons.Default.BookmarkBorder, null) }, onClick = {
+                            menuTitle = "المحادثات المحفوظة"; showInfo = true; scope.launch { drawerState.close() }
+                        })
+                        NavigationDrawerItem(label = { Text("الإعدادات") }, selected = false, icon = { Icon(Icons.Default.Settings, null) }, onClick = {
+                            menuTitle = "الإعدادات"; showInfo = true; scope.launch { drawerState.close() }
+                        })
+                        Spacer(Modifier.height(12.dp))
+                        Divider()
+                        NavigationDrawerItem(label = { Text("المساعدة ومعلومات التطبيق") }, selected = false, icon = { Icon(Icons.Default.MoreHoriz, null) }, onClick = {
+                            menuTitle = "المساعدة ومعلومات التطبيق"; showInfo = true; scope.launch { drawerState.close() }
+                        })
+                    }
+                }
+            ) {
             Scaffold(
                 contentWindowInsets = WindowInsets.navigationBars,
                 topBar = {
@@ -206,8 +250,8 @@ private fun ChatApp() {
                             }
                         },
                         navigationIcon = {
-                            IconButton(onClick = { showInfo = true }) {
-                                Icon(Icons.Default.MoreHoriz, contentDescription = "القائمة")
+                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                Icon(Icons.Default.Menu, contentDescription = "فتح القائمة الجانبية")
                             }
                         },
                         actions = {
@@ -230,7 +274,7 @@ private fun ChatApp() {
                         onMic = ::startVoiceInput,
                         attachment = selectedAttachment,
                         onRemoveAttachment = { selectedAttachment = null },
-                        modifier = Modifier.imePadding()
+                        modifier = Modifier.navigationBarsPadding().imePadding()
                     )
                 }
             ) { padding ->
@@ -288,10 +332,11 @@ private fun ChatApp() {
             if (showInfo) {
                 AlertDialog(
                     onDismissRequest = { showInfo = false },
-                    title = { Text("المرحلة الأولى — واجهة المحادثة") },
-                    text = { Text("هذه نسخة واجهة أولية. الإملاء الصوتي يملأ حقل الكتابة ولا يرسل الرسالة تلقائياً. ربط المحادثة بمحرك الذكاء الاصطناعي سيأتي في المرحلة التالية.") },
+                    title = { Text(menuTitle) },
+                    text = { Text(when (menuTitle) { "الإعدادات" -> "المظهر يتبع إعداد الهاتف تلقائياً (فاتح أو داكن). إعدادات اللغة وحفظ المحادثات ستضاف ضمن تطوير المرحلة التالية."; "سجل المحادثات" -> "سيظهر هنا سجل المحادثات بعد إضافة التخزين المحلي في المرحلة التالية."; "البحث في المحادثات" -> "سيضاف البحث عندما نكمل حفظ المحادثات محلياً."; "المحادثات المحفوظة" -> "ستظهر هنا المحادثات التي تحفظها للرجوع إليها."; else -> "هذه واجهة المحادثة — الإملاء الصوتي يملأ حقل الكتابة ولا يرسل الرسالة تلقائياً." }) },
                     confirmButton = { TextButton(onClick = { showInfo = false }) { Text("حسناً") } }
                 )
+            }
             }
         }
     }

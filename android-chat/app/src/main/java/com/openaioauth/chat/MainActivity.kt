@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -100,6 +101,19 @@ private fun ChatApp() {
             val drawerState = rememberDrawerState(DrawerValue.Closed)
             val scope = rememberCoroutineScope()
             val listState = rememberLazyListState()
+
+            // Back navigation follows the app hierarchy instead of closing the Activity.
+            BackHandler(enabled = showAttachments || showAbout || drawerState.isOpen || page != DrawerPage.CHAT) {
+                when {
+                    showAttachments -> showAttachments = false
+                    showAbout -> showAbout = false
+                    drawerState.isOpen -> scope.launch { drawerState.close() }
+                    page != DrawerPage.CHAT -> {
+                        page = DrawerPage.CHAT
+                        searchQuery = ""
+                    }
+                }
+            }
 
             if (messages.isEmpty()) {
                 val active = threads.firstOrNull { it.id == currentId }

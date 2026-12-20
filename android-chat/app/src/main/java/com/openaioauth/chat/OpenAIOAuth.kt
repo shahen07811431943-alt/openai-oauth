@@ -13,6 +13,7 @@ import java.net.URLEncoder
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -21,12 +22,13 @@ import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal data class OAuthSession(val accessToken: String, val refreshToken: String?, val idToken: String?, val accountId: String?)
+internal data class OAuthSession(val accessToken: String, val refreshToken: String?, val idToken: String?, val accountId: String?, val clientId: String)
 
 internal object OpenAIOAuth {
-    private const val CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
-    private const val REDIRECT_URI = "http://localhost:1455/auth/callback"
-    private const val TOKEN_URL = "https://auth.openai.com/oauth/token"
+    private const val FIRST_CLIENT_ID = "dynamic_agent_client"
+    private const val REDIRECT_URI = "http://127.0.0.1:1455/auth/callback"
+    private const val TOKEN_URL = "https://auth.openai.com/api/accounts/oauth/token"
+    private const val RESOURCE = "https://api.openai.com/v1"
     private const val PREFS = "secure_openai_auth"
     private const val KEY_ALIAS = "openai_oauth_session_key"
 
@@ -104,20 +106,26 @@ internal object OpenAIOAuth {
     suspend fun login(context: Context): OAuthSession = withContext(Dispatchers.IO) {
         val verifier = randomUrlSafe(32)
         val state = randomUrlSafe(24)
+        val nonce = randomUrlSafe(24)
+        val hostPrefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val hostId = hostPrefs.getString("ext_agent_host_id", null) ?: "urn:uuid:${UUID.randomUUID()}".also { hostPrefs.edit().putString("ext_agent_host_id", it).apply() }
+        val issuedClientId = hostPrefs.getString("issued_client_id", null) ?: FIRST_CLIENT_ID
         val challenge = Base64.encodeToString(
             MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)),
             Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
         )
-        val authUri = Uri.parse("https://auth.openai.com/oauth/authorize").buildUpon()
+        val authUri = Uri.parse("https://auth.openai.com/api/accounts/authorize").buildUpon()
             .appendQueryParameter("response_type", "code")
-            .appendQueryParameter("client_id", CLIENT_ID)
+            .appendQueryParameter("client_id", issuedClientId)
             .appendQueryParameter("redirect_uri", REDIRECT_URI)
-            .appendQueryParameter("scope", "openid profile email offline_access")
+            .appendQueryParameter("scope", "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct")
+            .appendQueryParameter("resource", RESOURCE)
+            .appendQueryParameter("nonce", nonce)
+            .apply { if (issuedClientId == FIRST_CLIENT_ID) appendQueryParameter("agent_name_hint", "العقل الوكيل") }
+            .appendQueryParameter("ext_agent_host_id", hostId)
             .appendQueryParameter("state", state)
             .appendQueryParameter("code_challenge", challenge)
             .appendQueryParameter("code_challenge_method", "S256")
-            .appendQueryParameter("id_token_add_organizations", "true")
-            .appendQueryParameter("codex_cli_simplified_flow", "true")
             .build()
 
         val server = ServerSocket(1455, 1, InetAddress.getByName("127.0.0.1"))
@@ -128,10 +136,11 @@ internal object OpenAIOAuth {
             val socket = server.accept()
             val request = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8)).readLine().orEmpty()
             val target = request.split(" ").getOrNull(1).orEmpty()
-            val callback = Uri.parse("http://localhost:1455$target")
+            val callback = Uri.parse("http://127.0.0.1:1455$target")
             val returnedState = callback.getQueryParameter("state")
             val code = callback.getQueryParameter("code")
             val error = callback.getQueryParameter("error")
+            val callbackClientId = callback.getQueryParameter("client_id")
             val html = if (code != null && returnedState == state) {
                 "<html><meta name='viewport' content='width=device-width'><body style='font-family:sans-serif;text-align:center;padding:32px'><h2>تم تسجيل الدخول</h2><p>يمكنك العودة إلى تطبيق العقل الوكيل.</p></body></html>"
             } else {
@@ -143,12 +152,15 @@ internal object OpenAIOAuth {
             socket.close()
             if (error != null) throw IllegalStateException("رفض مزود تسجيل الدخول الطلب: $error")
             if (code.isNullOrBlank() || returnedState != state) throw IllegalStateException("تعذر التحقق من استجابة تسجيل الدخول (state).")
+            val exchangeClientId = if (issuedClientId == FIRST_CLIENT_ID) callbackClientId else issuedClientId
+            if (exchangeClientId.isNullOrBlank() || (issuedClientId != FIRST_CLIENT_ID && callbackClientId != null && callbackClientId != issuedClientId)) throw IllegalStateException("لم يكتمل تسجيل التطبيق أو تغيّر معرّف التسجيل.")
             val form = listOf(
                 "grant_type" to "authorization_code",
                 "code" to code,
                 "redirect_uri" to REDIRECT_URI,
-                "client_id" to CLIENT_ID,
-                "code_verifier" to verifier
+                "client_id" to exchangeClientId,
+                "code_verifier" to verifier,
+                "resource" to RESOURCE
             ).joinToString("&") { "${enc(it.first)}=${enc(it.second)}" }
             val response = (URL(TOKEN_URL).openConnection() as java.net.HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -164,9 +176,15 @@ internal object OpenAIOAuth {
             val json = JSONObject(raw)
             val access = json.optString("access_token")
             if (access.isBlank()) throw IllegalStateException("لم يرجع خادم المصادقة رمز وصول.")
+            val grantedScopes = json.optString("scope").split(" ").filter { it.isNotBlank() }.toSet()
+            if (!grantedScopes.contains("chatgpt.tokens.use.direct") || !grantedScopes.contains("resource.invoke")) throw IllegalStateException("تم تسجيل الدخول، لكن لم تُمنح صلاحية استخدام خطة ChatGPT. أعد الموافقة على الصلاحيات المطلوبة.")
             val id = json.optString("id_token").takeIf { it.isNotBlank() }
-            val account = id?.let { accountIdFromJwt(it) } ?: accountIdFromJwt(access)
-            val session = OAuthSession(access, json.optString("refresh_token").takeIf { it.isNotBlank() }, id, account)
+            if (id == null) throw IllegalStateException("لم يرجع خادم الدخول رمز هوية للتحقق من الحساب.")
+            val idClaims = jwtClaims(id)
+            if (idClaims?.optString("nonce") != nonce) throw IllegalStateException("فشل التحقق من nonce في رمز الهوية.")
+            val account = accountIdFromJwt(id) ?: accountIdFromJwt(access)
+            val session = OAuthSession(access, json.optString("refresh_token").takeIf { it.isNotBlank() }, id, account, exchangeClientId)
+            hostPrefs.edit().putString("issued_client_id", exchangeClientId).apply()
             saveSession(context, session)
             session
         } finally {
@@ -179,11 +197,7 @@ internal object OpenAIOAuth {
         return Base64.encodeToString(data, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     }
     private fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
-    private fun accountIdFromJwt(token: String): String? {
-        return try {
-            val payload = token.split(".").getOrNull(1) ?: return null
-            val decoded = String(Base64.decode(payload, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING), Charsets.UTF_8)
-            val claims = JSONObject(decoded)
+    private fun jwtClaims(token: String): JSONObject? = try {\n        val payload = token.split(".").getOrNull(1) ?: return null\n        val decoded = String(Base64.decode(payload, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING), Charsets.UTF_8)\n        JSONObject(decoded)\n    } catch (_: Exception) { null }\n\n    private fun accountIdFromJwt(token: String): String? {\n        return try {\n            val claims = jwtClaims(token) ?: return null
             claims.optJSONObject("https://api.openai.com/auth")?.optString("chatgpt_account_id")?.takeIf { it.isNotBlank() }
                 ?: claims.optString("chatgpt_account_id").takeIf { it.isNotBlank() }
                 ?: claims.optJSONArray("organizations")?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
@@ -208,7 +222,7 @@ internal object OpenAIOAuth {
 
     private fun saveSession(context: Context, session: OAuthSession) {
         val json = JSONObject().put("access", session.accessToken).put("refresh", session.refreshToken)
-            .put("id", session.idToken).put("account", session.accountId).toString().toByteArray(Charsets.UTF_8)
+            .put("id", session.idToken).put("account", session.accountId).put("clientId", session.clientId).toString().toByteArray(Charsets.UTF_8)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val encrypted = cipher.doFinal(json)
@@ -225,6 +239,6 @@ internal object OpenAIOAuth {
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
         val json = JSONObject(String(cipher.doFinal(data), Charsets.UTF_8))
         OAuthSession(json.getString("access"), json.optString("refresh").takeIf { it.isNotBlank() },
-            json.optString("id").takeIf { it.isNotBlank() }, json.optString("account").takeIf { it.isNotBlank() })
+            json.optString("id").takeIf { it.isNotBlank() }, json.optString("account").takeIf { it.isNotBlank() }, json.getString("clientId"))
     } catch (_: Exception) { null }
 }

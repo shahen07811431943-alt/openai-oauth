@@ -109,7 +109,7 @@ class MainActivity : Activity() {
                 var page: String? = null
                 var pages = 0
                 do {
-                    var url = "https://api.anthropic.com/v1/models?limit=100"
+                    var url = API_BASE + "/v1/models?limit=100"
                     if (!page.isNullOrBlank()) url += "&after_id=" + URLEncoder.encode(page, "UTF-8")
                     val json = apiRequest(url, "GET", null, key)
                     val arr = json.optJSONArray("data") ?: JSONArray()
@@ -146,7 +146,7 @@ class MainActivity : Activity() {
             try {
                 val body = JSONObject().put("model", model).put("max_tokens", 1024)
                     .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", question)))
-                val json = apiRequest("https://api.anthropic.com/v1/messages", "POST", body.toString(), key)
+                val json = apiRequest(API_BASE + "/v1/messages", "POST", body.toString(), key)
                 val content = json.optJSONArray("content") ?: JSONArray()
                 val answer = buildString {
                     for (i in 0 until content.length()) {
@@ -170,7 +170,7 @@ class MainActivity : Activity() {
 
     private fun apiRequest(url: String, method: String, body: String?, key: String): JSONObject {
         val builder = Request.Builder().url(url).header("x-api-key", key)
-            .header("anthropic-version", "2023-06-01").header("Accept", "application/json")
+            .header("anthropic-version", API_VERSION).header("Accept", "application/json")
         if (method == "POST") builder.post((body ?: "{}").toRequestBody("application/json; charset=utf-8".toMediaType()))
         else builder.get()
         http.newCall(builder.build()).execute().use { response ->
@@ -183,6 +183,8 @@ class MainActivity : Activity() {
             return JSONObject(raw)
         }
     }
+
+    companion object { const val API_BASE = "https://api.anthropic.com"; const val API_VERSION = "2023-06-01" }
 
     private fun safe(e: Exception) = (e.message ?: e.javaClass.simpleName).take(500)
     private class HttpFailure(code: Int, message: String) : Exception("HTTP " + code + ": " + message)

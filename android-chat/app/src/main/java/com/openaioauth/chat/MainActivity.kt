@@ -101,6 +101,9 @@ private fun ChatApp() {
             val drawerState = rememberDrawerState(DrawerValue.Closed)
             val scope = rememberCoroutineScope()
             val listState = rememberLazyListState()
+            var authAccount by remember { mutableStateOf(OpenAIOAuth.currentAccount(context)) }
+            var authBusy by remember { mutableStateOf(false) }
+            var authError by remember { mutableStateOf<String?>(null) }
 
             // Back navigation follows the app hierarchy instead of closing the Activity.
             BackHandler(enabled = showAttachments || showAbout || drawerState.isOpen || page != DrawerPage.CHAT) {
@@ -264,6 +267,30 @@ private fun ChatApp() {
                                 }
                             }
                             Card { Column(Modifier.padding(16.dp)) { Text("اللغة", fontWeight = FontWeight.SemiBold); Text("العربية — واجهة من اليمين إلى اليسار", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp) } }
+                            Card {
+                                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text("حساب ChatGPT", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                                    Text(if (authAccount != null) "الحساب متصل" else "لم يتم ربط حساب بعد", color = if (authAccount != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (authAccount != null) Text("معرّف الحساب: ${authAccount}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (authError != null) Text(authError ?: "", color = MaterialTheme.colorScheme.error, fontSize = 12.sp)
+                                    if (authAccount == null) {
+                                        Button(onClick = {
+                                            if (!authBusy) scope.launch {
+                                                authBusy = true; authError = null
+                                                try { val session = OpenAIOAuth.login(context); authAccount = session.accountId ?: "متصل" }
+                                                catch (e: Exception) { authError = e.message ?: "تعذر تسجيل الدخول." }
+                                                finally { authBusy = false }
+                                            }
+                                        }, enabled = !authBusy, modifier = Modifier.fillMaxWidth()) {
+                                            if (authBusy) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                            else Text("تسجيل الدخول باستخدام ChatGPT")
+                                        }
+                                    } else {
+                                        OutlinedButton(onClick = { OpenAIOAuth.logout(context); authAccount = null; authError = null }, modifier = Modifier.fillMaxWidth()) { Text("تسجيل الخروج") }
+                                    }
+                                    Text("تتم المصادقة عبر صفحة OpenAI الرسمية. تُحفظ رموز الجلسة مشفّرة على الجهاز.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                                }
+                            }
                             Card { Column(Modifier.padding(16.dp)) { Text("الخصوصية والتخزين", fontWeight = FontWeight.SemiBold); Text("يُحفظ سجل المحادثات محلياً على هذا الجهاز. لا يوجد حالياً اتصال بخادم أو مزامنة سحابية.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp) } }
                             OutlinedButton(onClick = { threads.clear(); messages.clear(); messages.add(ChatMessage("مرحباً بك! ابدأ محادثة جديدة.", false)); currentId = System.currentTimeMillis(); prefs.edit().remove("threads").apply() }) { Icon(Icons.Default.DeleteSweep, null); Spacer(Modifier.width(8.dp)); Text("حذف سجل المحادثات كله") }
                         }

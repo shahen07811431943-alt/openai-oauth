@@ -36,6 +36,75 @@ internal object OpenAIOAuth {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }
 
+    suspend fun reply(context: Context, history: List<Pair<String, String>>): String = withContext(Dispatchers.IO) {
+        val session = readSession(context) ?: throw IllegalStateException("سجّل الدخول أولاً.")
+        val accountId = session.accountId ?: throw IllegalStateException("لم نستطع قراءة معرّف حساب ChatGPT من جلسة الدخول. أعد تسجيل الدخول.")
+        val input = org.json.JSONArray()
+        history.forEach { (role, text) ->
+            if (text.isNotBlank()) input.put(JSONObject().put("role", role).put("content",
+                org.json.JSONArray().put(JSONObject().put("type", if (role == "assistant") "output_text" else "input_text").put("text", text))))
+        }
+        val body = JSONObject()
+            .put("model", "gpt-5.4-mini")
+            .put("input", input)
+            .put("store", false)
+            .put("stream", true)
+            .put("include", org.json.JSONArray().put("reasoning.encrypted_content"))
+        val connection = (URL("https://chatgpt.com/backend-api/codex/responses").openConnection() as java.net.HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 25_000
+            readTimeout = 120_000
+            doOutput = true
+            setRequestProperty("Authorization", "Bearer ${session.accessToken}")
+            setRequestProperty("chatgpt-account-id", accountId)
+            setRequestProperty("Content-Type", "application/json")
+            setRequestProperty("Accept", "text/event-stream")
+            setRequestProperty("Origin", "https://chatgpt.com")
+        }
+        try {
+            connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val raw = stream.bufferedReader().use { it.readText() }
+            if (status !in 200..299) {
+                val detail = try {
+                    val error = JSONObject(raw).optJSONObject("error")
+                    error?.optString("message")?.takeIf { it.isNotBlank() } ?: "رفض الخادم الطلب."
+                } catch (_: Exception) { raw.take(350).ifBlank { "رفض الخادم الطلب." } }
+                throw IllegalStateException("تعذر الحصول على رد (HTTP $status): $detail")
+            }
+            val result = StringBuilder()
+            raw.lineSequence().filter { it.startsWith("data:") }.forEach { line ->
+                val data = line.removePrefix("data:").trim()
+                if (data.isNotEmpty() && data != "[DONE]") {
+                    try {
+                        val event = JSONObject(data)
+                        when (event.optString("type")) {
+                            "response.output_text.delta" -> result.append(event.optString("delta"))
+                            "response.completed" -> {
+                                if (result.isEmpty()) {
+                                    val output = event.optJSONObject("response")?.optJSONArray("output")
+                                    if (output != null) for (i in 0 until output.length()) {
+                                        val content = output.optJSONObject(i)?.optJSONArray("content") ?: continue
+                                        for (j in 0 until content.length()) {
+                                            val part = content.optJSONObject(j)
+                                            if (part?.optString("type") == "output_text") result.append(part.optString("text"))
+                                        }
+                                    }
+                                }
+                            }
+                            "response.failed", "error" -> throw IllegalStateException(event.optJSONObject("response")?.optJSONObject("error")?.optString("message") ?: event.optString("message", "فشل النموذج في معالجة الطلب."))
+                        }
+                    } catch (e: IllegalStateException) { throw e }
+                    catch (_: Exception) {}
+                }
+            }
+            result.toString().trim().ifBlank { "وصل رد فارغ من الخادم. جرّب مرة أخرى." }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     suspend fun login(context: Context): OAuthSession = withContext(Dispatchers.IO) {
         val verifier = randomUrlSafe(32)
         val state = randomUrlSafe(24)

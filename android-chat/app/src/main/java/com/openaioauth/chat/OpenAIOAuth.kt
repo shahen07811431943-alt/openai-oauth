@@ -35,7 +35,13 @@ internal object OpenAIOAuth {
     fun currentAccount(context: Context): String? = readSession(context)?.accountId
 
     fun logout(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
+        // Keep the stable host identity and issued OAuth client registration.
+        // Only remove the encrypted user session so the next sign-in reuses
+        // the same issued client ID instead of registering a new client.
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove("iv")
+            .remove("data")
+            .apply()
     }
 
     suspend fun reply(context: Context, history: List<Pair<String, String>>): String = withContext(Dispatchers.IO) {
@@ -142,7 +148,7 @@ internal object OpenAIOAuth {
             val error = callback.getQueryParameter("error")
             val callbackClientId = callback.getQueryParameter("client_id")
             val html = if (code != null && returnedState == state) {
-                "<html><meta name='viewport' content='width=device-width'><body style='font-family:sans-serif;text-align:center;padding:32px'><h2>تم تسجيل الدخول</h2><p>يمكنك العودة إلى تطبيق العقل الوكيل.</p></body></html>"
+                "<html><meta name='viewport' content='width=device-width'><body style='font-family:sans-serif;text-align:center;padding:32px'><h2>تم استلام الموافقة</h2><p>يمكنك العودة إلى تطبيق العقل الوكيل لإكمال تسجيل الدخول.</p></body></html>"
             } else {
                 "<html><body><h3>تعذر إكمال تسجيل الدخول. يمكنك العودة إلى التطبيق.</h3></body></html>"
             }
@@ -154,6 +160,11 @@ internal object OpenAIOAuth {
             if (code.isNullOrBlank() || returnedState != state) throw IllegalStateException("تعذر التحقق من استجابة تسجيل الدخول (state).")
             val exchangeClientId = if (issuedClientId == FIRST_CLIENT_ID) callbackClientId else issuedClientId
             if (exchangeClientId.isNullOrBlank() || (issuedClientId != FIRST_CLIENT_ID && callbackClientId != null && callbackClientId != issuedClientId)) throw IllegalStateException("لم يكتمل تسجيل التطبيق أو تغيّر معرّف التسجيل.")
+            // Registration can succeed even when this one-time authorization code
+            // has expired or is rejected. Persist the issued ID before redemption.
+            if (issuedClientId == FIRST_CLIENT_ID) {
+                hostPrefs.edit().putString("issued_client_id", exchangeClientId).apply()
+            }
             val form = listOf(
                 "grant_type" to "authorization_code",
                 "code" to code,

@@ -104,6 +104,8 @@ private fun ChatApp() {
             var authAccount by remember { mutableStateOf(OpenAIOAuth.currentAccount(context)) }
             var authBusy by remember { mutableStateOf(false) }
             var authError by remember { mutableStateOf<String?>(null) }
+            var chatBusy by remember { mutableStateOf(false) }
+            var chatError by remember { mutableStateOf<String?>(null) }
 
             // Back navigation follows the app hierarchy instead of closing the Activity.
             BackHandler(enabled = showAttachments || showAbout || drawerState.isOpen || page != DrawerPage.CHAT) {
@@ -151,11 +153,34 @@ private fun ChatApp() {
             }
             fun sendMessage() {
                 val text = input.trim()
-                if (text.isNotEmpty() || attachment != null) {
-                    messages.add(ChatMessage(text, true, attachment))
+                val attached = attachment
+                if ((text.isNotEmpty() || attached != null) && !chatBusy) {
+                    if (authAccount == null) {
+                        chatError = "سجّل الدخول إلى حساب ChatGPT من الإعدادات قبل إرسال الرسائل."
+                        return
+                    }
+                    if (attached != null) {
+                        chatError = "إرفاق الملفات والصور غير موصول بعد. أرسل رسالة نصية حالياً."
+                        return
+                    }
+                    messages.add(ChatMessage(text, true))
                     input = ""
                     attachment = null
+                    chatBusy = true
+                    chatError = null
                     persistCurrent()
+                    scope.launch {
+                        try {
+                            val history = messages.map { it.fromUser to it.text }.map { (fromUser, body) -> (if (fromUser) "user" else "assistant") to body }
+                            val answer = OpenAIOAuth.reply(context, history)
+                            messages.add(ChatMessage(answer, false))
+                        } catch (e: Exception) {
+                            chatError = e.message ?: "تعذر الاتصال بخدمة المحادثة."
+                        } finally {
+                            chatBusy = false
+                            persistCurrent()
+                        }
+                    }
                 }
             }
             fun setSaved(thread: ChatThread, saved: Boolean) {
@@ -233,6 +258,8 @@ private fun ChatApp() {
                             LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                                 items(messages) { MessageBubble(it) }
                             }
+                            if (chatBusy) Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) { CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)); Text("العقل الوكيل يكتب رده…", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary) }
+                            if (chatError != null) Text(chatError ?: "", modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), color = MaterialTheme.colorScheme.error, fontSize = 12.sp, textAlign = TextAlign.Center)
                             Text("الإملاء الصوتي يضيف الكلام إلى الحقل لتراجعه قبل الإرسال.", modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 5.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp, textAlign = TextAlign.Center)
                         }
                         DrawerPage.SEARCH -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {

@@ -23,3 +23,6 @@ gradle assembleDebug testDebugUnitTest
 APK: `app/build/outputs/apk/debug/app-debug.apk`
 
 No API key, password, or OAuth token should be committed to this repository or pasted into chat.
+
+
+CI note: The workflow installs current Android SDK platform/build-tools packages directly instead of requesting the retired SDK `tools` package.

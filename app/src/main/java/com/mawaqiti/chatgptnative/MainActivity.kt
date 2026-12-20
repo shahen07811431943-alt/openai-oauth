@@ -110,14 +110,14 @@ class MainActivity : Activity() {
                 var pages = 0
                 do {
                     var url = "https://api.anthropic.com/v1/models?limit=100"
-                    if (!page.isNullOrBlank()) url += "&page_token=" + URLEncoder.encode(page, "UTF-8")
+                    if (!page.isNullOrBlank()) url += "&after_id=" + URLEncoder.encode(page, "UTF-8")
                     val json = apiRequest(url, "GET", null, key)
                     val arr = json.optJSONArray("data") ?: JSONArray()
                     for (i in 0 until arr.length()) {
                         val id = arr.optJSONObject(i)?.optString("id").orEmpty()
                         if (id.isNotBlank()) found.add(id)
                     }
-                    page = json.optString("next_page").takeIf { it.isNotBlank() && it != "null" }
+                    page = if (json.optBoolean("has_more", false)) json.optString("last_id").takeIf { it.isNotBlank() && it != "null" } else null
                     pages++
                 } while (page != null && pages < 10)
                 if (found.isEmpty()) throw Exception("لم يرجع API أي نموذج لهذا المفتاح.")

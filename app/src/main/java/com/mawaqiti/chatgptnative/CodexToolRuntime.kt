@@ -76,7 +76,7 @@ internal object CodexToolRuntime {
                 activity.startActivity(launch); JSONObject().put("opened", true).put("package_name", pkg).toString()
             }
             "termux_get_environment" -> runTermux(activity,
-                "printf 'HOME=%s\\nPREFIX=%s\\nPATH=%s\\n' \$HOME \$PREFIX \$PATH; uname -a; termux-info 2>&1 | head -n 100; for x in bash apt pkg python python3 git node npm clang make cmake ruby perl; do command -v \$x 2>/dev/null || true; done",
+                "printf 'HOME=%s\\nPREFIX=%s\\nPATH=%s\\n' \$HOME \$PREFIX \$PATH; uname -a; termux-info 2>&1 | head -n 100; for x in bash apt pkg python python3 git node npm clang make cmake ruby perl java javac gradle adb gh jq curl wget; do command -v \$x 2>/dev/null || true; done",
                 null, 90, "فحص بيئة Termux")
             "termux_self_test" -> runTermux(activity,
                 "set -eu; printf 'CHATGPT_TERMUX_BRIDGE_OK\\n'; printf 'HOME=%s\\n' \$HOME; printf 'PREFIX=%s\\n' \$PREFIX; printf 'PWD=%s\\n' \$(pwd -P); printf 'UID='; id; printf 'BASH='; bash --version | head -n 1; printf 'STORAGE='; if [ -d /storage/emulated/0 ]; then echo available; else echo unavailable; fi; printf 'EXIT_CHECK=PASS\\n'",

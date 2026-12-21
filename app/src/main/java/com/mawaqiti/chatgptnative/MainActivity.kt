@@ -310,8 +310,8 @@ class MainActivity : Activity() {
             }
             box.addView(button("نسخ تقرير اكتشاف الأدوات كاملاً", { copyText(scan.toString(2), "تقرير اكتشاف الأدوات") }))
         } else box.addView(label("لم يُجرَ فحص سحابي بعد.", 12f, C_MUTED))
-        box.addView(sectionTitle("أدوات الهاتف المحلية"))
-        box.addView(label("• get_device_info — معلومات الجهاز وإصدار Android\n• get_current_time — الوقت والمنطقة الزمنية\n• list_launcher_apps — التطبيقات القابلة للتشغيل\n• open_url — فتح رابط HTTPS بعد موافقتك\n• open_app — تشغيل تطبيق بعد موافقتك", 13f, C_TEXT))
+        box.addView(sectionTitle("أدوات الجهاز وطرفية Termux"))
+        box.addView(label("• get_device_info — معلومات الجهاز وإصدار Android\n• get_current_time — الوقت والمنطقة الزمنية\n• list_launcher_apps — التطبيقات القابلة للتشغيل\n• open_url — فتح رابط HTTPS بعد موافقتك\n• open_app — تشغيل تطبيق بعد موافقتك\n• termux_run_command — تنفيذ أوامر الطرفية القصيرة\n• termux_start_job / termux_get_job_status — تشغيل ومراقبة البناء والاختبارات الطويلة\n• termux_read_file / termux_list_directory — فحص ملفات المشروع والنتائج", 13f, C_TEXT))
         box.addView(button("عرض التطبيقات القابلة للتشغيل", {
             try {
                 val result = JSONObject(CodexToolRuntime.execute(this, "list_launcher_apps", JSONObject()) { false })

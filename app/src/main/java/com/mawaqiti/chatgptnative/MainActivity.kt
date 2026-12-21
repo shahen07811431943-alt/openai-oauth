@@ -152,7 +152,7 @@ class MainActivity : Activity() {
     private fun buildChatScreen(): LinearLayout {
         val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(4), dp(14), dp(8)) }
         val welcome = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(8), dp(18), dp(8), dp(18))
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(8), dp(5), dp(8), dp(5))
         }
         welcome.addView(label("✦", 32f, Color.rgb(105, 166, 255), true).apply { gravity = Gravity.CENTER })
         welcome.addView(label("كيف أستطيع مساعدتك؟", 21f, C_TEXT, true).apply { gravity = Gravity.CENTER })
@@ -160,11 +160,17 @@ class MainActivity : Activity() {
         page.addView(welcome)
         chat = label("ابدأ محادثة جديدة بكتابة رسالتك في الأسفل.", 14f, C_TEXT)
         chat.setPadding(dp(12), dp(12), dp(12), dp(12))
-        chatScroll = ScrollView(this).apply { isFillViewport = true; addView(chat) }
+        chat.gravity = Gravity.TOP or Gravity.START
+        chat.setLineSpacing(dp(3).toFloat(), 1f)
+        chatScroll = ScrollView(this).apply {
+            isFillViewport = true
+            clipToPadding = false
+            addView(chat, ScrollView.LayoutParams(-1, -2))
+        }
         chatScroll.background = rounded(C_PANEL, 18)
         page.addView(chatScroll, LinearLayout.LayoutParams(-1, 0, 1f))
         val composer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(8), dp(10), dp(8))
+            orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(6), dp(10), dp(6))
             background = rounded(C_CARD, 20)
         }
         prompt = EditText(this).apply {
@@ -172,6 +178,7 @@ class MainActivity : Activity() {
             setTextColor(C_TEXT); setHintTextColor(C_MUTED); textSize = 15f
             setBackgroundColor(Color.TRANSPARENT); minLines = 1; maxLines = 5
             textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+            setPadding(dp(6), dp(8), dp(6), dp(8))
         }
         composer.addView(prompt, LinearLayout.LayoutParams(-1, -2))
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -180,13 +187,13 @@ class MainActivity : Activity() {
         actions.addView(button("🔊", { speakLastAnswer() }))
         actions.addView(label("يُرسل إلى نموذج Codex المحدد من الإعدادات", 10f, C_MUTED), LinearLayout.LayoutParams(0, -2, 1f))
         sendButton = button("إرسال  ↑", { sendMessage() }, true)
+        sendButton.minHeight = dp(38)
+        sendButton.minimumHeight = dp(38)
+        sendButton.minWidth = dp(68)
+        sendButton.minimumWidth = dp(68)
         actions.addView(sendButton)
         composer.addView(actions)
-        val composerWidth = minOf(resources.displayMetrics.widthPixels - dp(64), dp(520)).coerceAtLeast(dp(240))
-        val lp = LinearLayout.LayoutParams(composerWidth, -2).apply {
-            gravity = Gravity.CENTER_HORIZONTAL
-            topMargin = dp(10)
-        }
+        val lp = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
         page.addView(composer, lp)
         restoreChat()
         return page
@@ -195,13 +202,17 @@ class MainActivity : Activity() {
     private fun buildBottomNav(): LinearLayout {
         val nav = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
-            setPadding(dp(4), dp(5), dp(4), dp(7)); setBackgroundColor(C_PANEL)
+            setPadding(dp(4), dp(1), dp(4), dp(1))
+            minimumHeight = dp(38)
+            setBackgroundColor(C_PANEL)
         }
         listOf("chat" to "محادثة", "tasks" to "مهام", "projects" to "مشاريع", "tools" to "أدوات", "settings" to "ضبط").forEach { (key, title) ->
             val b = TextView(this).apply {
                 text = title; textSize = 11f; gravity = Gravity.CENTER
                 setTextColor(if (currentScreen == key) Color.rgb(116, 174, 255) else C_MUTED)
-                setPadding(dp(3), dp(10), dp(3), dp(10))
+                setPadding(dp(3), dp(3), dp(3), dp(3))
+                includeFontPadding = false
+                minHeight = dp(34)
                 setOnClickListener { showScreen(key) }
             }
             nav.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
@@ -831,7 +842,13 @@ class MainActivity : Activity() {
                     uiPrefs.edit().putString("messages_$conversationId", completedHistory.toString()).apply()
                     recordTask("اكتمل الطلب إلى $model", "نجاح • HTTP 200 • ${answer.length} حرفاً")
                     if (activeConversationId == conversationId) {
-                        chat.text = chat.text.toString().replace("جارٍ إرسال الطلب واستقبال الرد...", answer)
+                        val currentText = chat.text.toString()
+                        val loadingMarker = "جارٍ إرسال الطلب واستقبال الرد..."
+                        chat.text = if (currentText.contains(loadingMarker)) {
+                            currentText.replaceFirst(loadingMarker, answer)
+                        } else {
+                            currentText + "\\n\\nالمساعد • $model:\\n$answer"
+                        }
                         status.text = "تم الرد بنجاح • HTTP 200 • ${answer.length} حرفاً"
                         saveChat()
                         chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }

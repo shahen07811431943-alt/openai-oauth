@@ -6,7 +6,11 @@ import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.*
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.content.res.ColorStateList
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -27,6 +31,12 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import android.util.Log
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import java.util.Locale
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
@@ -37,14 +47,43 @@ class MainActivity : Activity() {
     private lateinit var sendButton: Button
     private lateinit var loginButton: Button
     private val models = mutableListOf<String>()
+    private var selectedModel: String? = null
+    private lateinit var screenHost: FrameLayout
+    private lateinit var shell: LinearLayout
+    private lateinit var drawer: LinearLayout
+    private lateinit var chatScreen: LinearLayout
+    private lateinit var chatScroll: ScrollView
+    private lateinit var chatWelcome: LinearLayout
+    private var currentScreen = "chat"
+    private val screenBackStack = mutableListOf<String>()
+    private val uiPrefs by lazy { getSharedPreferences("assistant_ui", MODE_PRIVATE) }
+    private val lightTheme get() = uiPrefs.getBoolean("light_theme", false)
+    private val C_BG get() = if (lightTheme) Color.rgb(246, 248, 252) else Color.rgb(12, 18, 30)
+    private val C_PANEL get() = if (lightTheme) Color.rgb(232, 237, 245) else Color.rgb(23, 32, 48)
+    private val C_CARD get() = if (lightTheme) Color.rgb(220, 228, 240) else Color.rgb(30, 41, 59)
+    private val C_ACCENT = Color.rgb(45, 125, 246)
+    private val C_TEXT get() = if (lightTheme) Color.rgb(20, 29, 43) else Color.rgb(241, 245, 249)
+    private val C_MUTED get() = if (lightTheme) Color.rgb(83, 98, 118) else Color.rgb(160, 174, 192)
     private val liteModels = mutableSetOf<String>()
     private var session: Session? = null
     private val store by lazy { SecureSessionStore(this) }
+    private val githubStore by lazy { GitHubTokenStore(this) }
+    private var activeConversationId = "default"
+    private var attachedContext = ""
+    private var lastAnswer = ""
+    private var speechTts: TextToSpeech? = null
+    @Volatile private var cloudScanRunning = false
 
     data class Session(val access: String, val refresh: String?, val idToken: String?, val accountId: String, val expiresAt: Long)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.rgb(12, 18, 30)
+        window.navigationBarColor = Color.rgb(12, 18, 30)
+        activeConversationId = uiPrefs.getString("active_conversation", "default") ?: "default"
+        selectedModel = uiPrefs.getString("selected_model", null)
+        speechTts = TextToSpeech(this) { result -> if (result == TextToSpeech.SUCCESS) speechTts?.language = Locale.getDefault() }
         buildUi()
         session = store.read()
         if (session != null) {
@@ -55,42 +94,672 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    private fun rounded(color: Int, radius: Int = 18): GradientDrawable =
+        GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
+    private fun label(text: String, size: Float = 14f, color: Int = C_TEXT, bold: Boolean = false): TextView =
+        TextView(this).apply {
+            this.text = text; textSize = size; setTextColor(color)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(2), dp(5), dp(2), dp(5))
+        }
+    private fun button(text: String, onClick: () -> Unit, primary: Boolean = false): Button =
+        Button(this).apply {
+            this.text = text; isAllCaps = false; textSize = 13f
+            setTextColor(if (primary) Color.WHITE else C_TEXT)
+            background = rounded(if (primary) C_ACCENT else C_CARD, 14)
+            setOnClickListener { onClick() }
+        }
+    private fun sectionTitle(text: String): TextView = label(text, 18f, C_TEXT, true).apply {
+        setPadding(0, dp(14), 0, dp(8))
+    }
+
     private fun buildUi() {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(20, 24, 20, 16)
-            setBackgroundColor(Color.rgb(16, 24, 39))
+        val frame = FrameLayout(this).apply { setBackgroundColor(C_BG) }
+        ViewCompat.setOnApplyWindowInsetsListener(frame) { view, insets ->
+            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            // Move the entire app content above the keyboard without double-counting
+            // the navigation bar. When the IME closes, the system-bar inset is restored.
+            view.setPadding(0, systemBars.top, 0, maxOf(systemBars.bottom, ime.bottom))
+            insets
         }
-        fun label(text: String, size: Float, color: Int = Color.WHITE): TextView =
-            TextView(this).apply { this.text = text; textSize = size; setTextColor(color); setPadding(0, 8, 0, 8) }
-        root.addView(label("مساعد ChatGPT", 25f))
-        root.addView(label("تسجيل دخول OAuth • اكتشاف النماذج • اختبار الرد", 13f, Color.LTGRAY))
-        status = label("جارٍ التهيئة...", 14f, Color.rgb(147, 197, 253))
-        root.addView(status)
-        loginButton = Button(this).apply { text = "تسجيل الدخول بحساب ChatGPT"; setOnClickListener { beginLogin() } }
-        root.addView(loginButton)
-        root.addView(label("النموذج المتاح في حسابك", 15f))
-        modelSpinner = Spinner(this)
-        root.addView(modelSpinner)
-        val refresh = Button(this).apply { text = "تحديث قائمة النماذج"; setOnClickListener { loadModels() } }
-        root.addView(refresh)
-        root.addView(label("المحادثة / نتيجة الفحص", 16f))
-        chat = label("بعد الاتصال اختر نموذجاً وأرسل رسالة اختبار.", 14f)
-        chat.setTextColor(Color.WHITE)
-        val scroll = ScrollView(this).apply { addView(chat) }
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        shell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(C_BG) }
+        val toolbar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8)); setBackgroundColor(C_BG)
+        }
+        val menu = button("☰", { toggleDrawer() })
+        toolbar.addView(menu, LinearLayout.LayoutParams(dp(48), dp(46)))
+        val titleBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
+        titleBox.addView(label("مساعد ChatGPT", 18f, C_TEXT, true))
+        titleBox.addView(label("مساحة عملك الذكية", 11f, C_MUTED))
+        toolbar.addView(titleBox, LinearLayout.LayoutParams(0, -2, 1f))
+        shell.addView(toolbar)
+        status = label("جارٍ التهيئة...", 12f, Color.rgb(147, 197, 253)).apply {
+            setPadding(dp(16), dp(7), dp(16), dp(7)); background = rounded(C_PANEL, 12)
+        }
+        shell.addView(status, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), 0, dp(12), dp(8)) })
+        screenHost = FrameLayout(this)
+        shell.addView(screenHost, LinearLayout.LayoutParams(-1, 0, 1f))
+        frame.addView(shell, FrameLayout.LayoutParams(-1, -1))
+        drawer = buildDrawer()
+        drawer.visibility = View.GONE
+        frame.addView(drawer, FrameLayout.LayoutParams(dp(292), -1, Gravity.START))
+        setContentView(frame)
+        ViewCompat.requestApplyInsets(frame)
+        chatScreen = buildChatScreen()
+        showScreen("chat")
+    }
+
+    private fun buildChatScreen(): LinearLayout {
+        val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(4), dp(14), dp(8)) }
+        chatWelcome = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(8), dp(3), dp(8), dp(3))
+        }
+        chatWelcome.addView(label("كيف أستطيع مساعدتك؟", 18f, C_TEXT, true).apply { gravity = Gravity.CENTER })
+        chatWelcome.addView(label("أرسل طلبك عبر اتصال Codex الحالي", 11f, C_MUTED).apply { gravity = Gravity.CENTER })
+        page.addView(chatWelcome, LinearLayout.LayoutParams(-1, -2))
+        chat = label("ابدأ محادثة جديدة بكتابة رسالتك في الأسفل.", 14f, C_TEXT)
+        chat.setPadding(dp(12), dp(12), dp(12), dp(12))
+        chat.gravity = Gravity.TOP or Gravity.START
+        chat.setLineSpacing(dp(3).toFloat(), 1f)
+        chatScroll = ScrollView(this).apply {
+            isFillViewport = true
+            clipToPadding = false
+            addView(chat, ViewGroup.LayoutParams(-1, -2))
+        }
+        chatScroll.background = rounded(C_PANEL, 18)
+        page.addView(chatScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        val composer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(5), dp(4), dp(5), dp(4))
+            minimumHeight = dp(50)
+            background = rounded(C_CARD, 16)
+        }
         prompt = EditText(this).apply {
-            hint = "اكتب رسالة للنموذج..."
-            setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
-            setBackgroundColor(Color.rgb(31, 41, 55))
+            hint = "اكتب رسالتك..."
+            setTextColor(C_TEXT); setHintTextColor(C_MUTED); textSize = 14f
+            setBackgroundColor(Color.TRANSPARENT)
+            minLines = 1; maxLines = 3
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+            setPadding(dp(7), dp(4), dp(7), dp(4))
         }
-        root.addView(prompt)
-        sendButton = Button(this).apply {
-            text = "إرسال الطلب وفحص الرد"
-            setOnClickListener { sendMessage() }
+        sendButton = button("↑", { sendMessage() }, true).apply {
+            textSize = 18f
+            minHeight = dp(38); minimumHeight = dp(38)
+            minWidth = dp(40); minimumWidth = dp(40)
+            setPadding(0, 0, 0, 0)
         }
-        root.addView(sendButton)
-        setContentView(root)
+        composer.addView(sendButton, LinearLayout.LayoutParams(dp(40), dp(40)))
+        fun addComposerAction(symbol: String, description: String, action: () -> Unit) {
+            val control = TextView(this).apply {
+                text = symbol; contentDescription = description
+                gravity = Gravity.CENTER; textSize = 18f; setTextColor(C_TEXT)
+                background = rounded(C_PANEL, 11)
+                setOnClickListener { action() }
+            }
+            composer.addView(control, LinearLayout.LayoutParams(dp(34), dp(38)).apply {
+                marginStart = dp(3); marginEnd = dp(3)
+            })
+        }
+        addComposerAction("🔊", "قراءة آخر رد", { speakLastAnswer() })
+        addComposerAction("🎙", "إدخال صوتي", { startVoiceInput() })
+        addComposerAction("＋", "إرفاق ملف نصي", { chooseTextFile() })
+        composer.addView(prompt, LinearLayout.LayoutParams(0, dp(42), 1f))
+        val lp = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }
+        page.addView(composer, lp)
+        restoreChat()
+        return page
+    }
+
+    private fun buildDrawer(): LinearLayout {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(28), dp(14), dp(18))
+            setBackgroundColor(C_PANEL); elevation = dp(18).toFloat()
+        }
+        panel.addView(label("مساعد ChatGPT", 21f, C_TEXT, true))
+        panel.addView(label("قائمة مساحة العمل", 12f, C_MUTED))
+        panel.addView(button("＋  محادثة جديدة", {
+            newConversation(); showScreen("chat"); toggleDrawer()
+        }, true), LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(18); bottomMargin = dp(12) })
+        val entries = listOf(
+            "chat" to "◉   المحادثة", "history" to "▤   سجل المحادثات", "tasks" to "✓   المهام والعمليات",
+            "tools" to "⚒   الأدوات المتصلة", "projects" to "▣   المشاريع والمستودعات",
+            "files" to "▤   الملفات والمرفقات", "settings" to "⚙   الإعدادات"
+        )
+        entries.forEach { (key, text) ->
+            panel.addView(button(text, { showScreen(key); toggleDrawer() }), LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(3) })
+        }
+        val spacer = View(this); panel.addView(spacer, LinearLayout.LayoutParams(1, 0, 1f))
+        panel.addView(label("الاتصال بالحساب والنماذج موجود داخل الإعدادات.", 11f, C_MUTED))
+        return panel
+    }
+
+    private fun toggleDrawer() { drawer.visibility = if (drawer.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (::drawer.isInitialized && drawer.visibility == View.VISIBLE) {
+            drawer.visibility = View.GONE
+            return
+        }
+        if (screenBackStack.isNotEmpty()) {
+            val previous = screenBackStack.removeAt(screenBackStack.lastIndex)
+            showScreen(previous, addToBackStack = false)
+            return
+        }
+        if (currentScreen != "chat") {
+            showScreen("chat", addToBackStack = false)
+            return
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("الخروج من التطبيق")
+            .setMessage("هل تريد إغلاق التطبيق الآن؟")
+            .setNegativeButton("البقاء", null)
+            .setPositiveButton("خروج") { _, _ -> finish() }
+            .show()
+    }
+
+    private fun showScreen(key: String, addToBackStack: Boolean = true) {
+        if (key != currentScreen && addToBackStack) screenBackStack.add(currentScreen)
+        currentScreen = key
+        screenHost.removeAllViews()
+        val view = when (key) {
+            "chat" -> chatScreen
+            "history" -> conversationsScreen()
+            "settings" -> buildSettingsScreen()
+            "tasks" -> tasksScreen()
+            "tools" -> toolsScreen()
+            "projects" -> projectsScreen()
+            else -> filesScreen()
+        }
+        screenHost.addView(view, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private fun toolsScreen(): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
+        box.addView(sectionTitle("مركز الأدوات المتصلة"))
+        val model = selectedModel ?: "لم يتم اختيار نموذج"
+        val supportsTools = selectedModel != null && !liteModels.contains(selectedModel)
+        box.addView(label("النموذج الحالي: $model", 12f, C_TEXT, true))
+        val canScanCloud = selectedModel != null && session != null
+        box.addView(label(if (supportsTools) "أدوات الجهاز المحلية مضافة إلى طلبات Codex. العمليات الحساسة تتطلب موافقتك." else "النموذج الحالي Responses-Lite؛ سيختبر الفحص دعم الأدوات السحابية مباشرة دون تغيير وضع الاتصال.", 12f, if (supportsTools) Color.rgb(74, 190, 130) else C_MUTED))
+        box.addView(sectionTitle("اكتشاف الأدوات السحابية"))
+        box.addView(label("يفحص التطبيق قبول واجهة Codex للأدوات السحابية الموثقة، ثم يسجل هل استُخدمت فعلياً أم قُبل تعريفها فقط. هذا الفحص لا يكشف تلقائياً كل خدمات حساب ChatGPT أو الاتصالات الخاصة غير المهيأة.", 12f, C_MUTED))
+        box.addView(button("فحص الأدوات السحابية الآن", { discoverCloudTools() }, true).apply { isEnabled = canScanCloud })
+        val scan = try { JSONArray(uiPrefs.getString("cloud_discovery_$model", "[]")) } catch (_: Exception) { JSONArray() }
+        val enabledCloud = try { JSONArray(uiPrefs.getString("cloud_enabled_tools_$model", "[]")) } catch (_: Exception) { JSONArray() }
+        box.addView(label("الأدوات السحابية المفعّلة للمحادثة: " +
+            (if (enabledCloud.length() == 0) "لا توجد أدوات مؤكدة بعد" else (0 until enabledCloud.length()).joinToString("، ") { enabledCloud.optString(it) }),
+            12f, if (enabledCloud.length() == 0) C_MUTED else Color.rgb(74, 190, 130)))
+        if (scan.length() > 0) {
+            box.addView(label("آخر فحص: ${scan.length()} نتيجة", 13f, C_TEXT, true))
+            for (i in 0 until scan.length()) {
+                val item = scan.optJSONObject(i) ?: continue
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL; setPadding(dp(11), dp(8), dp(11), dp(8)); background = rounded(C_PANEL)
+                    addView(label(item.optString("tool_type"), 13f, C_TEXT, true))
+                    addView(label(item.optString("status"), 11f, C_MUTED))
+                    addView(button("نسخ نتيجة الفحص", { copyText(item.toString(2), "نتيجة فحص الأداة") }))
+                }
+                box.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+            }
+            box.addView(button("نسخ تقرير اكتشاف الأدوات كاملاً", { copyText(scan.toString(2), "تقرير اكتشاف الأدوات") }))
+        } else box.addView(label("لم يُجرَ فحص سحابي بعد.", 12f, C_MUTED))
+        box.addView(sectionTitle("أدوات الهاتف المحلية"))
+        box.addView(label("• get_device_info — معلومات الجهاز وإصدار Android\n• get_current_time — الوقت والمنطقة الزمنية\n• list_launcher_apps — التطبيقات القابلة للتشغيل\n• open_url — فتح رابط HTTPS بعد موافقتك\n• open_app — تشغيل تطبيق بعد موافقتك", 13f, C_TEXT))
+        box.addView(button("عرض التطبيقات القابلة للتشغيل", {
+            try {
+                val result = JSONObject(CodexToolRuntime.execute(this, "list_launcher_apps", JSONObject()) { false })
+                val apps = result.optJSONArray("apps") ?: JSONArray()
+                val lines = (0 until apps.length()).mapNotNull { i -> apps.optJSONObject(i)?.let { it.optString("label") + "  •  " + it.optString("package_name") } }
+                android.app.AlertDialog.Builder(this).setTitle("التطبيقات المتاحة (${apps.length()})")
+                    .setMessage(lines.joinToString("\n").ifBlank { "لم يتم العثور على تطبيقات." }).setPositiveButton("إغلاق", null).show()
+            } catch (e: Exception) { Toast.makeText(this, safeError(e), Toast.LENGTH_LONG).show() }
+        }))
+        box.addView(button("نسخ آخر رد", { copyText(lastAnswer.ifBlank { chat.text.toString() }, "آخر رد") }))
+        box.addView(button("مشاركة آخر رد", {
+            val value = lastAnswer.ifBlank { chat.text.toString() }
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, value), "مشاركة الرد"))
+        }))
+        return ScrollView(this).apply { addView(box) }
+    }
+
+    private fun discoverCloudTools() {
+        val model = selectedModel ?: run { status.text = "اختر نموذجاً أولاً"; return }
+        val authAtStart = session ?: run { status.text = "سجّل الدخول أولاً"; return }
+        if (cloudScanRunning) { status.text = "الفحص جارٍ بالفعل"; return }
+        cloudScanRunning = true
+        status.text = "جارٍ فحص قدرات النموذج عبر اتصال Codex الحالي..."
+        recordTask("بدء اكتشاف الأدوات السحابية • $model", "قيد التنفيذ")
+        worker.execute {
+            val isLite = liteModels.contains(model)
+            val probes = mutableListOf(
+                Triple("web_search", JSONObject().put("type", "web_search"),
+                    "استخدم أداة البحث على الويب للعثور على صفحة OpenAI الرسمية التي تشرح أدوات Responses API. أعد عنوان الصفحة ورابطها باختصار.")
+            )
+            if (!isLite) {
+                probes.add(Triple("code_interpreter", JSONObject().put("type", "code_interpreter")
+                    .put("container", JSONObject().put("type", "auto")),
+                    "استخدم بيئة تنفيذ التعليمات البرمجية لحساب 137 × 239، ثم أعد الناتج فقط."))
+            }
+            val results = JSONArray()
+            var auth = authAtStart
+            try {
+                if (isLite) {
+                    results.put(JSONObject().put("tool_type", "code_interpreter")
+                        .put("accepted", false).put("invoked", false)
+                        .put("status", "غير مدعومة عبر مسار Responses-Lite الحالي: الواجهة أعادت Unsupported tool type")
+                        .put("model", model).put("checked_at", java.time.OffsetDateTime.now().toString()))
+                }
+                for ((toolType, definition, promptText) in probes) {
+                    try {
+                        val body = JSONObject().put("model", model)
+                            .put("instructions", "This is an explicit capability test. Use the requested tool if available.")
+                            .put("input", JSONArray().put(JSONObject().put("role", "user").put("content", promptText)))
+                            .put("tools", JSONArray().put(definition)).put("tool_choice", "required")
+                            .put("stream", true).put("store", false)
+                        if (isLite) {
+                            body.put("reasoning", JSONObject().put("context", "all_turns"))
+                            body.put("include", JSONArray().put("reasoning.encrypted_content"))
+                            body.put("parallel_tool_calls", false)
+                        }
+                        var response = codexResponse(auth, body, 45_000)
+                        if (response.first == 401) {
+                            auth = refreshSession()
+                            response = codexResponse(auth, body, 45_000)
+                        }
+                        val evidence = inspectCloudEvidence(response.second)
+                        val expected = if (toolType == "web_search") "web_search_call" else "code_interpreter_call"
+                        val invoked = response.first in 200..299 && evidence.first && expected in evidence.second
+                        val accepted = response.first in 200..299
+                        val state = when {
+                            invoked -> "متاحة واستُدعيت فعلياً • HTTP ${response.first}"
+                            accepted -> "نجحت الاستجابة دون دليل استدعاء مكتمل؛ لا تُفعّل • HTTP ${response.first}"
+                            response.first == 400 || response.first == 404 || response.first == 422 ->
+                                "لم يقبل النموذج/الواجهة تعريف الأداة • HTTP ${response.first}"
+                            else -> "فشل الاختبار • HTTP ${response.first}"
+                        }
+                        val item = JSONObject().put("tool_type", toolType).put("http_status", response.first)
+                            .put("accepted", accepted).put("invoked", invoked).put("completed", evidence.first)
+                            .put("output_types", JSONArray(evidence.second.sorted()))
+                            .put("event_types", JSONArray(evidence.third.sorted())).put("status", state)
+                            .put("model", model).put("checked_at", java.time.OffsetDateTime.now().toString())
+                            .put("response_excerpt", response.second.take(5000))
+                        results.put(item)
+                        recordTask("فحص سحابي: $toolType", state, item.toString())
+                    } catch (e: Exception) {
+                        val item = JSONObject().put("tool_type", toolType).put("accepted", false)
+                            .put("invoked", false).put("status", "انتهى الاختبار دون إثبات التنفيذ: ${safeError(e)}")
+                            .put("model", model).put("error", safeError(e))
+                            .put("checked_at", java.time.OffsetDateTime.now().toString())
+                        results.put(item)
+                        recordTask("فشل فحص سحابي: $toolType", safeError(e), item.toString())
+                    }
+                }
+                val extra = listOf(
+                    "file_search" to "يتطلب مخزن ملفات/متجهات مهيأ",
+                    "image_generation" to "لم يُختبر في هذه الجولة",
+                    "computer" to "يتطلب بيئة تحكم وموافقة منفصلة",
+                    "mcp" to "يتطلب خادم MCP واتصالاً مهيأ"
+                )
+                for ((name, reason) in extra) results.put(JSONObject().put("tool_type", name)
+                    .put("accepted", false).put("invoked", false).put("status", "غير مختبر — $reason")
+                    .put("model", model).put("checked_at", java.time.OffsetDateTime.now().toString()))
+                val enabledCloud = JSONArray()
+                for (i in 0 until results.length()) {
+                    val item = results.optJSONObject(i) ?: continue
+                    if (item.optBoolean("invoked", false)) enabledCloud.put(item.optString("tool_type"))
+                }
+                uiPrefs.edit().putString("cloud_discovery_$model", results.toString())
+                    .putString("cloud_enabled_tools_$model", enabledCloud.toString()).apply()
+                recordTask("اكتمل اكتشاف قدرات $model", "اكتملت الجولة: ${results.length()} بنود؛ المؤكد فعلياً ${enabledCloud.length()}")
+                runOnUiThread { status.text = "اكتمل فحص $model: ${enabledCloud.length()} أداة مثبتة فعلياً." }
+            } catch (e: Exception) {
+                recordTask("تعذر إكمال اكتشاف قدرات $model", safeError(e))
+                runOnUiThread { status.text = "تعذر إكمال الفحص: ${safeError(e)}" }
+            } finally {
+                cloudScanRunning = false
+                runOnUiThread { if (currentScreen == "tools") showScreen("tools", addToBackStack = false) }
+            }
+        }
+    }
+
+    private fun inspectCloudEvidence(raw: String): Triple<Boolean, Set<String>, Set<String>> {
+        val outputTypes = linkedSetOf<String>()
+        val eventTypes = linkedSetOf<String>()
+        var completed = false
+        val data = StringBuilder()
+        fun consume() {
+            if (data.isEmpty()) return
+            val payload = data.toString().trim()
+            data.setLength(0)
+            if (payload.isBlank() || payload == "[DONE]") return
+            val obj = try { JSONObject(payload) } catch (_: Exception) { return }
+            val type = obj.optString("type")
+            if (type.isNotBlank()) eventTypes.add(type)
+            if (type == "response.completed") {
+                completed = true
+                val output = obj.optJSONObject("response")?.optJSONArray("output") ?: JSONArray()
+                for (i in 0 until output.length()) {
+                    output.optJSONObject(i)?.optString("type")?.takeIf { it.isNotBlank() }?.let(outputTypes::add)
+                }
+            }
+        }
+        raw.lineSequence().forEach { line ->
+            when {
+                line.isBlank() -> consume()
+                line.startsWith("data:") -> {
+                    if (data.isNotEmpty()) data.append('\n')
+                    data.append(line.removePrefix("data:").trimStart())
+                }
+            }
+        }
+        consume()
+        return Triple(completed, outputTypes, eventTypes)
+    }
+
+    private fun copyText(value: String, title: String) {
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(title, value))
+        Toast.makeText(this, "تم نسخ $title", Toast.LENGTH_SHORT).show()
+    }
+    private fun filesScreen(): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
+        box.addView(sectionTitle("الملفات والمرفقات"))
+        box.addView(button("اختيار ملف نصي وإرفاقه بالمحادثة", { chooseTextFile() }, true))
+        val preview = label(if (attachedContext.isBlank()) "لم يتم اختيار ملف بعد." else attachedContext.take(1800), 12f, C_TEXT)
+        box.addView(preview)
+        box.addView(button("إزالة المرفق الحالي", { attachedContext = ""; preview.text = "تمت إزالة المرفق." }))
+        return box
+    }
+
+    private fun projectsScreen(): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
+        box.addView(sectionTitle("مشاريع GitHub"))
+        box.addView(label("اربط GitHub برمز وصول شخصي محدود الصلاحيات (Metadata: Read-only وContents: Read-only). يُحفظ الرمز مشفراً داخل Android Keystore.", 12f, C_MUTED))
+        val tokenInput = EditText(this).apply { hint = if (githubStore.read() == null) "رمز GitHub الشخصي (اختياري)" else "يوجد رمز محفوظ — أدخل رمزاً جديداً للاستبدال"; inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD; setTextColor(C_TEXT); setHintTextColor(C_MUTED) }
+        box.addView(tokenInput)
+        box.addView(button("حفظ رمز GitHub بشكل مشفر", {
+            val token = tokenInput.text.toString().trim()
+            if (token.isBlank()) Toast.makeText(this, "أدخل رمز GitHub أولاً.", Toast.LENGTH_SHORT).show()
+            else { githubStore.write(token); tokenInput.setText(""); tokenInput.hint = "تم حفظ الرمز بشكل مشفر"; Toast.makeText(this, "تم حفظ رمز GitHub محلياً.", Toast.LENGTH_SHORT).show() }
+        }))
+        box.addView(button("إزالة رمز GitHub", { githubStore.clear(); tokenInput.setText(""); tokenInput.hint = "لا يوجد رمز محفوظ" }))
+        val owner = EditText(this).apply { hint = "اسم المستخدم أو المنظمة"; setSingleLine(true); setTextColor(C_TEXT); setHintTextColor(C_MUTED) }
+        val repo = EditText(this).apply { hint = "اسم المستودع"; setSingleLine(true); setTextColor(C_TEXT); setHintTextColor(C_MUTED) }
+        box.addView(owner)
+        box.addView(repo)
+        val result = label("أدخل مالك المستودع واسمه ثم اضغط استعراض.", 12f, C_TEXT)
+        box.addView(button("استعراض المستودع والفروع", {
+            val o = owner.text.toString().trim()
+            val r = repo.text.toString().trim()
+            if (!o.matches(Regex("[A-Za-z0-9_.-]+")) || !r.matches(Regex("[A-Za-z0-9_.-]+"))) {
+                result.text = "تحقق من اسم المالك والمستودع."
+            } else {
+                result.text = "جارٍ الاتصال بـ GitHub..."
+                worker.execute {
+                    try {
+                        val info = githubGet("https://api.github.com/repos/$o/$r")
+                        val branchesJson = JSONArray(githubGetRaw("https://api.github.com/repos/$o/$r/branches?per_page=100"))
+                        val names = (0 until branchesJson.length()).mapNotNull { branchesJson.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() } }
+                        val summary = buildString {
+                            append(info.optString("full_name"))
+                            append("\n").append(info.optString("description", "لا يوجد وصف"))
+                            append("\nالفرع الافتراضي: ").append(info.optString("default_branch"))
+                            append("\nالفروع: ").append(names.joinToString(", ").ifBlank { "لا توجد فروع ظاهرة" })
+                            append("\n").append(info.optString("html_url"))
+                        }
+                        runOnUiThread { result.text = summary }
+                    } catch (e: Exception) {
+                        runOnUiThread { result.text = "تعذر استعراض المستودع: ${safeError(e)}" }
+                    }
+                }
+            }
+        }, true))
+        val scroll = ScrollView(this)
+        scroll.addView(result)
+        box.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        return box
+    }
+
+    private fun githubGet(url: String): JSONObject = JSONObject(githubGetRaw(url))
+
+    private fun githubGetRaw(url: String): String {
+        val conn = (URL(url).openConnection() as HttpsURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 20000
+            readTimeout = 30000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            setRequestProperty("User-Agent", "ChatGPTNativeAndroid")
+            githubStore.read()?.let { setRequestProperty("Authorization", "Bearer $it") }
+        }
+        val code = conn.responseCode
+        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+        conn.disconnect()
+        if (code !in 200..299) {
+            val detail = try { JSONObject(body).optString("message") } catch (_: Exception) { "HTTP $code" }
+            throw Exception("GitHub: $detail")
+        }
+        return body
+    }
+
+    private fun infoScreen(title: String, description: String): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(18), dp(20), dp(18)) }
+        box.addView(sectionTitle(title))
+        val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(16)); background = rounded(C_PANEL) }
+        card.addView(label(description, 14f, C_TEXT))
+        box.addView(card)
+        return box
+    }
+
+    private fun buildSettingsScreen(): View {
+        val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(20)) }
+        val scroll = ScrollView(this)
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(sectionTitle("الإعدادات"))
+        body.addView(label("الحساب والاتصال", 15f, Color.rgb(116, 174, 255), true))
+        val account = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(12)); background = rounded(C_PANEL) }
+        account.addView(label(if (session == null) "غير مسجل الدخول" else "حساب ChatGPT متصل أو محفوظ", 15f, C_TEXT, true))
+        account.addView(label("تسجيل الدخول يستخدم نفس OAuth الحالي دون تغيير مساره أو بياناته.", 11f, C_MUTED))
+        loginButton = button(if (session == null) "تسجيل الدخول بحساب ChatGPT" else "إعادة ربط حساب ChatGPT", { beginLogin() }, true)
+        account.addView(loginButton, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(10) })
+        account.addView(label("النماذج المتاحة في حسابك", 14f, C_TEXT, true))
+        modelSpinner = Spinner(this)
+        modelSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, if (models.isEmpty()) listOf("سجّل الدخول لتحميل النماذج") else models)
+        selectedModel?.let { chosen -> val index = models.indexOf(chosen); if (index >= 0) modelSpinner.setSelection(index) }
+        modelSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                selectedModel = models.getOrNull(position)
+                selectedModel?.let { uiPrefs.edit().putString("selected_model", it).apply() }
+            }
+        }
+        account.addView(modelSpinner, LinearLayout.LayoutParams(-1, dp(48)))
+        account.addView(button("تحديث قائمة النماذج", { loadModels() }), LinearLayout.LayoutParams(-1, dp(46)))
+        account.addView(button("تسجيل الخروج", { logout() }), LinearLayout.LayoutParams(-1, dp(46)))
+        body.addView(account)
+        body.addView(sectionTitle("المظهر واللغة"))
+        body.addView(settingsCard("اللغة", "الواجهة العربية حالياً؛ الترجمة الإنجليزية الكاملة لم تُفعّل بعد."))
+        body.addView(button(if (lightTheme) "تفعيل المظهر الداكن" else "تفعيل المظهر الفاتح", {
+            uiPrefs.edit().putBoolean("light_theme", !lightTheme).apply()
+            recreate()
+        }))
+        body.addView(sectionTitle("الصوت والخصوصية"))
+        body.addView(settingsCard("الصوت", "الإملاء الصوتي وقراءة الرد يستخدمان خدمات Android المتاحة على الجهاز"))
+        body.addView(settingsCard("الخصوصية", "جلسة OAuth محفوظة مشفرة باستخدام Android Keystore"))
+        body.addView(sectionTitle("معلومات الاتصال"))
+        body.addView(settingsCard("حالة النظام", status.text.toString()))
+        scroll.addView(body); page.addView(scroll)
+        return page
+    }
+
+    private fun settingsCard(title: String, detail: String): View =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = rounded(C_PANEL); addView(label(title, 14f, C_TEXT, true)); addView(label(detail, 11f, C_MUTED))
+        }.also { /* spacing is applied by the parent layout */ }
+
+    private fun chooseTextFile() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/plain", "text/markdown", "application/json", "text/csv", "application/xml"))
+        }
+        startActivityForResult(intent, FILE_REQUEST)
+    }
+
+    private fun startVoiceInput() {
+        try {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "تحدث الآن")
+            }
+            startActivityForResult(intent, SPEECH_REQUEST)
+        } catch (_: Exception) {
+            Toast.makeText(this, "خدمة التعرف على الكلام غير متاحة على هذا الجهاز.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun speakLastAnswer() {
+        val text = lastAnswer.ifBlank { chat.text.toString().takeLast(3500) }
+        if (text.isBlank()) {
+            Toast.makeText(this, "لا يوجد رد لقراءته.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val tts = speechTts
+        if (tts == null) Toast.makeText(this, "خدمة قراءة النص غير جاهزة على الجهاز.", Toast.LENGTH_SHORT).show()
+        else tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "assistant_reply")
+    }
+
+    @Deprecated("Deprecated in Android API; retained for compatibility with minSdk 26")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK || data == null) return
+        when (requestCode) {
+            FILE_REQUEST -> {
+                val uri = data.data ?: return
+                try {
+                    val content = contentResolver.openInputStream(uri)?.use { stream ->
+                        val bytes = stream.readBytes()
+                        if (bytes.size > 150_000) throw Exception("الملف أكبر من الحد المسموح 150 كيلوبايت")
+                        String(bytes, StandardCharsets.UTF_8)
+                    } ?: throw Exception("تعذر قراءة الملف")
+                    attachedContext = content
+                    Toast.makeText(this, "تم إرفاق محتوى الملف بالمحادثة.", Toast.LENGTH_SHORT).show()
+                    if (currentScreen == "files") showScreen("files")
+                } catch (e: Exception) {
+                    Toast.makeText(this, "تعذر إرفاق الملف: ${safeError(e)}", Toast.LENGTH_LONG).show()
+                }
+            }
+            SPEECH_REQUEST -> {
+                val spoken = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+                if (!spoken.isNullOrBlank()) prompt.append(if (prompt.text.isNullOrBlank()) spoken else " $spoken")
+            }
+        }
+    }
+
+    private fun conversationsScreen(): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
+        box.addView(sectionTitle("سجل المحادثات"))
+        box.addView(button("＋ بدء محادثة جديدة", { newConversation(); showScreen("chat") }, true))
+        val scroll = ScrollView(this)
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val ids = try { JSONArray(uiPrefs.getString("conversation_ids", "[]")) } catch (_: Exception) { JSONArray() }
+        for (i in ids.length() - 1 downTo 0) {
+            val id = ids.optString(i)
+            val title = uiPrefs.getString("thread_title_$id", "محادثة")
+            val preview = uiPrefs.getString("thread_$id", "") ?: ""
+            list.addView(button("$title\n${preview.take(90)}", {
+                saveChat()
+                activeConversationId = id
+                chat.text = uiPrefs.getString("thread_$id", "محادثة فارغة")
+                uiPrefs.edit().putString("active_conversation", id).apply()
+                showScreen("chat")
+            }))
+        }
+        if (ids.length() == 0) list.addView(label("لا توجد محادثات محفوظة بعد.", 13f, C_MUTED))
+        scroll.addView(list)
+        box.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        return box
+    }
+
+    private fun newConversation() {
+        saveChat()
+        activeConversationId = System.currentTimeMillis().toString()
+        chat.text = "محادثة جديدة"
+        prompt.setText("")
+        attachedContext = ""
+        lastAnswer = ""
+        saveChat()
+    }
+
+    private fun tasksScreen(): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
+        box.addView(sectionTitle("سجل العمليات والنتائج"))
+        box.addView(label("كل فحص أو طلب أو استدعاء أداة يسجل هنا. يمكنك نسخ نتيجة كل عملية أو التقرير الكامل وإرساله للمراجعة.", 12f, C_MUTED))
+        val log = try { JSONArray(uiPrefs.getString("task_log", "[]")) } catch (_: Exception) { JSONArray() }
+        box.addView(button("نسخ سجل العمليات كاملاً", { copyText(log.toString(2), "سجل العمليات") }, true))
+        val scroll = ScrollView(this)
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        for (i in log.length() - 1 downTo 0) {
+            val item = log.optJSONObject(i) ?: continue
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                background = rounded(C_PANEL)
+                addView(label(item.optString("description"), 13f, C_TEXT, true))
+                addView(label(item.optString("state"), 11f, C_MUTED))
+                addView(button("نسخ تفاصيل هذه العملية ونتيجتها", { copyText(item.toString(2), "تفاصيل العملية") }))
+            }
+            list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
+        }
+        if (log.length() == 0) list.addView(label("ستظهر هنا عمليات الإرسال بعد استخدامها.", 13f, C_MUTED))
+        scroll.addView(list)
+        box.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        return box
+    }
+
+    private fun recordTask(description: String, state: String, details: String = "") {
+        val log = try { JSONArray(uiPrefs.getString("task_log", "[]")) } catch (_: Exception) { JSONArray() }
+        log.put(JSONObject().put("description", description).put("state", state)
+            .put("details", details.take(10000)).put("time", System.currentTimeMillis()))
+        val trimmed = JSONArray()
+        for (i in maxOf(0, log.length() - 40) until log.length()) trimmed.put(log.get(i))
+        uiPrefs.edit().putString("task_log", trimmed.toString()).apply()
+    }
+
+    private fun restoreChat() {
+        val saved = uiPrefs.getString("thread_$activeConversationId", null) ?: uiPrefs.getString("chat_text", null)
+        if (!saved.isNullOrBlank()) chat.text = saved
+        chatWelcome.visibility = if (saved.isNullOrBlank() || saved == "ابدأ محادثة جديدة بكتابة رسالتك في الأسفل.") View.VISIBLE else View.GONE
+    }
+    private fun saveChat() {
+        val text = chat.text.toString()
+        val ids = try { JSONArray(uiPrefs.getString("conversation_ids", "[]")) } catch (_: Exception) { JSONArray() }
+        var exists = false
+        for (i in 0 until ids.length()) if (ids.optString(i) == activeConversationId) exists = true
+        if (!exists) ids.put(activeConversationId)
+        val title = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotBlank() }?.take(48) ?: "محادثة جديدة"
+        uiPrefs.edit().putString("active_conversation", activeConversationId)
+            .putString("conversation_ids", ids.toString())
+            .putString("thread_$activeConversationId", text)
+            .putString("thread_title_$activeConversationId", title)
+            .putString("chat_text", text).apply()
+    }
+    private fun logout() {
+        store.clear()
+        session = null; models.clear(); liteModels.clear(); selectedModel = null
+        status.text = "تم تسجيل الخروج"
+        chat.text = "تم تسجيل الخروج من الحساب. يمكنك تسجيل الدخول مجدداً من الإعدادات."
+        saveChat()
+        showScreen("settings")
     }
 
     private fun beginLogin() {
@@ -230,13 +899,19 @@ class MainActivity : Activity() {
                     if (slug.isNotBlank() && item.opt("supported_in_api") != false && (visibility.isBlank() || visibility == "list")) found.add(slug)
                 }
                 if (found.isEmpty()) throw Exception("لم يرجع الحساب نماذج متاحة")
+                val previousSelection = selectedModel
                 models.clear(); models.addAll(found.distinct().sorted())
+                selectedModel = previousSelection?.takeIf { models.contains(it) } ?: models.firstOrNull()
                 liteModels.clear()
                 for (i in 0 until array.length()) { val item = array.optJSONObject(i) ?: continue; if (item.optBoolean("use_responses_lite", false)) liteModels.add(item.optString("slug")) }
                 runOnUiThread {
-                    modelSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, models)
+                    if (::modelSpinner.isInitialized) {
+                        modelSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, models)
+                        val selectedIndex = models.indexOf(selectedModel).coerceAtLeast(0)
+                        modelSpinner.setSelection(selectedIndex)
+                    }
                     status.text = "الاتصال ناجح • تم اكتشاف ${models.size} نموذجاً من حسابك"
-                    chat.text = "نجح فحص الحساب وقائمة النماذج. اختر نموذجاً وأرسل طلب اختبار."
+                    saveChat()
                 }
             } catch (e: Exception) {
                 runOnUiThread { status.text = "تعذر جلب النماذج: ${safeError(e)}" }
@@ -245,12 +920,25 @@ class MainActivity : Activity() {
     }
 
     private fun sendMessage() {
-        val text = prompt.text.toString().trim()
+        var text = prompt.text.toString().trim()
+        if (attachedContext.isNotBlank()) {
+            text += "\n\nمحتوى الملف المرفق:\n" + attachedContext
+            attachedContext = ""
+        }
         if (text.isEmpty()) { prompt.error = "اكتب رسالة أولاً"; return }
-        if (models.isEmpty()) { status.text = "حمّل النماذج أولاً"; return }
-        val model = modelSpinner.selectedItem?.toString() ?: return
+        if (models.isEmpty()) { status.text = "سجّل الدخول وحمّل النماذج من الإعدادات أولاً"; return }
+        val model = selectedModel?.takeIf { models.contains(it) } ?: models.first()
+        val conversationId = activeConversationId
+        val history = try { JSONArray(uiPrefs.getString("messages_$conversationId", "[]")) } catch (_: Exception) { JSONArray() }
+        history.put(JSONObject().put("role", "user").put("content", text))
+        uiPrefs.edit().putString("messages_$conversationId", history.toString()).apply()
+        chatWelcome.visibility = View.GONE
+        chat.append("\n\nأنت:\n$text\n\nالمساعد • $model:\nجارٍ إرسال الطلب واستقبال الرد...")
+        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+        recordTask("إرسال إلى $model: ${text.take(45)}", "قيد التنفيذ")
+        saveChat()
+        prompt.setText("")
         sendButton.isEnabled = false
-        chat.text = "أُرسل الطلب إلى $model ...\n"
         worker.execute {
             try {
                 var auth = session ?: throw Exception("سجّل الدخول أولاً")
@@ -258,36 +946,110 @@ class MainActivity : Activity() {
                 val body = JSONObject()
                     .put("model", model)
                     .put("instructions", "")
-                    .put("input", JSONArray().put(JSONObject().put("role", "user").put("content", JSONArray().put(JSONObject().put("type", "input_text").put("text", text)))))
+                    .put("input", JSONArray(uiPrefs.getString("messages_$conversationId", "[]")))
                     .put("stream", true)
                     .put("store", false)
-                // Match main/packages/core/src/runtime.ts applyModelDefaults():
-                // Responses-Lite models require reasoning.context=all_turns.
+                // Keep the existing Responses-Lite compatibility defaults unchanged.
                 if (liteModels.contains(model)) {
                     body.put("reasoning", JSONObject().put("context", "all_turns"))
                     body.put("include", JSONArray().put("reasoning.encrypted_content"))
                     body.put("parallel_tool_calls", false)
                 }
-                var response = codexResponse(auth, body)
-                if (response.first == 401) {
-                    auth = refreshSession()
-                    response = codexResponse(auth, body)
+                val toolEnabled = !liteModels.contains(model)
+                if (toolEnabled) {
+                    val requestTools = CodexToolRuntime.definitions()
+                    val enabledCloud = try { JSONArray(uiPrefs.getString("cloud_enabled_tools_$model", "[]")) } catch (_: Exception) { JSONArray() }
+                    for (i in 0 until enabledCloud.length()) {
+                        when (enabledCloud.optString(i)) {
+                            "web_search" -> requestTools.put(JSONObject().put("type", "web_search"))
+                            "code_interpreter" -> requestTools.put(JSONObject().put("type", "code_interpreter")
+                                .put("container", JSONObject().put("type", "auto")))
+                        }
+                    }
+                    body.put("tools", requestTools).put("tool_choice", "auto")
                 }
-                if (response.first !in 200..299) throw HttpFailure(response.first, extractError(response.second, response.first))
-                val answer = parseSse(response.second)
+                var roundInput = JSONArray(body.getJSONArray("input").toString())
+                var answer = ""
+                var rounds = 0
+                while (rounds < 6) {
+                    body.put("input", roundInput)
+                    var response = codexResponse(auth, body)
+                    if (response.first == 401) {
+                        auth = refreshSession()
+                        response = codexResponse(auth, body)
+                    }
+                    val cloudMarkers = listOf("web_search_call", "code_interpreter_call", "image_generation_call", "file_search_call", "mcp_list_tools", "mcp_call", "computer_call")
+                    val detectedCloudEvents = cloudMarkers.filter { response.second.contains(it) }
+                    if (detectedCloudEvents.isNotEmpty()) {
+                        recordTask("أدوات سحابية في المحادثة", detectedCloudEvents.joinToString("، "),
+                            JSONObject().put("detected_events", JSONArray(detectedCloudEvents))
+                                .put("http_status", response.first).put("raw_response", response.second.take(10000)).toString())
+                    }
+                    if (response.first !in 200..299) {
+                        recordTask("استجابة سحابية غير ناجحة", "HTTP ${response.first}: ${extractError(response.second, response.first)}", response.second.take(10000))
+                        throw HttpFailure(response.first, extractError(response.second, response.first))
+                    }
+                    val turn = parseSseTurn(response.second)
+                    if (turn.calls.length() == 0) {
+                        answer = turn.text
+                        break
+                    }
+                    if (!toolEnabled) throw Exception("الأدوات غير مدعومة لهذا النموذج.")
+                    for (i in 0 until turn.calls.length()) {
+                        val call = turn.calls.getJSONObject(i)
+                        val name = call.optString("name").trim()
+                        val callId = call.optString("call_id").trim()
+                        if (name.isBlank() || callId.isBlank()) throw Exception("استجابة أداة غير مكتملة: اسم الأداة أو call_id مفقود.")
+                        val args = try { JSONObject(call.optString("arguments", "{}")) } catch (_: Exception) {
+                            JSONObject().put("_invalid_arguments", true)
+                        }
+                        if (args.optBoolean("_invalid_arguments")) throw Exception("تعذر تحليل معاملات الأداة: $name")
+                        val output = CodexToolRuntime.execute(this, name, args) { message -> requestToolApproval(message) }
+                        roundInput.put(JSONObject().put("type", "function_call")
+                            .put("call_id", callId).put("name", name).put("arguments", args.toString()))
+                        roundInput.put(JSONObject().put("type", "function_call_output")
+                            .put("call_id", callId).put("output", output))
+                        recordTask("أداة Codex: $name", if (output.contains("\"error\"")) "لم تنفذ: $output" else "تمت معالجة طلب الأداة",
+                            JSONObject().put("tool", name).put("arguments", args).put("output", output).toString())
+                    }
+                    rounds++
+                }
+                if (answer.isBlank()) throw Exception("تجاوز الوكيل الحد الآمن لجولات الأدوات أو لم يُرجع رداً نهائياً.")
                 runOnUiThread {
-                    chat.text = "النموذج: $model\n\nالرد:\n$answer\n\n[نجح إرسال الطلب واستلام الرد]"
-                    status.text = "اختبار ناجح • HTTP 200 • ${answer.length} حرفاً مستلماً"
+                    lastAnswer = answer
+                    val completedHistory = try { JSONArray(uiPrefs.getString("messages_$conversationId", "[]")) } catch (_: Exception) { JSONArray() }
+                    completedHistory.put(JSONObject().put("role", "assistant").put("content", answer))
+                    uiPrefs.edit().putString("messages_$conversationId", completedHistory.toString()).apply()
+                    recordTask("اكتمل الطلب إلى $model", "نجاح • HTTP 200 • ${answer.length} حرفاً")
+                    if (activeConversationId == conversationId) {
+                        val currentText = chat.text.toString()
+                        val loadingMarker = "جارٍ إرسال الطلب واستقبال الرد..."
+                        chat.text = if (currentText.contains(loadingMarker)) {
+                            currentText.replaceFirst(loadingMarker, answer)
+                        } else {
+                            currentText + "\n\nالمساعد • $model:\n$answer"
+                        }
+                        status.text = "تم الرد بنجاح • HTTP 200 • ${answer.length} حرفاً"
+                        saveChat()
+                        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+                    }
                 }
             } catch (e: Exception) {
-                runOnUiThread { chat.text = "فشل الاختبار:\n${safeError(e)}"; status.text = "تعذر إكمال الطلب" }
+                runOnUiThread {
+                    if (activeConversationId == conversationId) {
+                        chat.append("\nتعذر إكمال الطلب: ${safeError(e)}")
+                        status.text = "تعذر إكمال الطلب"
+                        saveChat()
+                    }
+                    recordTask("فشل الطلب إلى $model", safeError(e))
+                }
             } finally { runOnUiThread { sendButton.isEnabled = true } }
         }
     }
 
-    private fun codexResponse(auth: Session, body: JSONObject): Pair<Int,String> {
+    private fun codexResponse(auth: Session, body: JSONObject, readTimeoutMs: Int = 180_000): Pair<Int,String> {
         val conn = (URL("$CODEX_BASE/responses").openConnection() as HttpsURLConnection).apply {
-            requestMethod = "POST"; connectTimeout = 25_000; readTimeout = 180_000; doOutput = true
+            requestMethod = "POST"; connectTimeout = 25_000; readTimeout = readTimeoutMs; doOutput = true
             setRequestProperty("Authorization", "Bearer ${auth.access}")
             setRequestProperty("chatgpt-account-id", auth.accountId)
             setRequestProperty("Content-Type", "application/json")
@@ -295,44 +1057,78 @@ class MainActivity : Activity() {
             setRequestProperty("User-Agent", "openai-codex/0.144.1")
             if (liteModels.contains(body.optString("model"))) setRequestProperty("x-openai-internal-codex-responses-lite", "true")
         }
-        conn.outputStream.use { it.write(body.toString().toByteArray(StandardCharsets.UTF_8)) }
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val result = stream?.bufferedReader()?.use { it.readText() } ?: ""
-        conn.disconnect()
-        return code to result
+        try {
+            conn.outputStream.use { it.write(body.toString().toByteArray(StandardCharsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val result = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            return code to result
+        } finally {
+            conn.disconnect()
+        }
     }
 
-    private fun parseSse(raw: String): String {
+    private data class ParsedTurn(val text: String, val calls: JSONArray)
+
+    private fun parseSseTurn(raw: String): ParsedTurn {
         val out = StringBuilder()
-        raw.lineSequence().filter { it.startsWith("data:") }.forEach { line ->
-            val data = line.removePrefix("data:").trim()
-            if (data.isBlank() || data == "[DONE]") return@forEach
-            try {
-                val obj = JSONObject(data)
-                when (obj.optString("type")) {
-                    "response.output_text.delta" -> out.append(obj.optString("delta"))
-                    "response.completed" -> {
-                        val response = obj.optJSONObject("response")
-                        val output = response?.optJSONArray("output")
-                        if (out.isEmpty() && output != null) {
-                            for (i in 0 until output.length()) {
-                                val content = output.optJSONObject(i)?.optJSONArray("content") ?: continue
+        var calls = JSONArray()
+        val dataLines = mutableListOf<String>()
+        fun consumeEvent() {
+            if (dataLines.isEmpty()) return
+            val data = dataLines.joinToString("\n").trim()
+            dataLines.clear()
+            if (data.isBlank() || data == "[DONE]") return
+            val obj = try { JSONObject(data) } catch (_: Exception) { return }
+            when (obj.optString("type")) {
+                "response.output_text.delta" -> out.append(obj.optString("delta"))
+                "response.completed" -> {
+                    val output = obj.optJSONObject("response")?.optJSONArray("output") ?: JSONArray()
+                    calls = JSONArray()
+                    for (i in 0 until output.length()) {
+                        val item = output.optJSONObject(i) ?: continue
+                        when (item.optString("type")) {
+                            "function_call" -> calls.put(item)
+                            "message" -> {
+                                val content = item.optJSONArray("content") ?: continue
                                 for (j in 0 until content.length()) {
                                     val part = content.optJSONObject(j)
-                                    if (part?.optString("type") == "output_text") out.append(part.optString("text"))
+                                    if (part?.optString("type") == "output_text" && out.isEmpty()) out.append(part.optString("text"))
                                 }
                             }
                         }
                     }
-                    "error", "response.failed" -> throw Exception(obj.toString())
                 }
-            } catch (e: Exception) {
-                if (e.message?.startsWith("{") == true) throw e
+                "error", "response.failed" -> {
+                    val detail = obj.optJSONObject("response")?.optJSONObject("error")?.optString("message")
+                        ?: obj.optJSONObject("error")?.optString("message") ?: obj.toString()
+                    throw Exception(detail)
+                }
             }
         }
-        if (out.isEmpty()) throw Exception("وصلت استجابة لكن لم أستطع استخراج نص الرد. راجع تفاصيل SSE في السجل.")
-        return out.toString()
+        raw.lineSequence().forEach { line ->
+            when {
+                line.isBlank() -> consumeEvent()
+                line.startsWith("data:") -> dataLines.add(line.removePrefix("data:").trimStart())
+            }
+        }
+        consumeEvent()
+        return ParsedTurn(out.toString(), calls)
+    }
+    private fun requestToolApproval(message: String): Boolean {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val approved = java.util.concurrent.atomic.AtomicBoolean(false)
+        runOnUiThread {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("تأكيد إجراء الوكيل")
+                .setMessage(message)
+                .setPositiveButton("السماح") { _, _ -> approved.set(true); latch.countDown() }
+                .setNegativeButton("رفض") { _, _ -> latch.countDown() }
+                .setOnCancelListener { latch.countDown() }
+                .show()
+        }
+        return try { latch.await(90, java.util.concurrent.TimeUnit.SECONDS) && approved.get() }
+        catch (_: InterruptedException) { Thread.currentThread().interrupt(); false }
     }
 
     private fun accountId(vararg tokens: String?): String? {
@@ -364,13 +1160,52 @@ class MainActivity : Activity() {
     private fun safeError(e: Exception) = (e.message ?: e.javaClass.simpleName).take(350)
     private class HttpFailure(val code: Int, message: String): Exception(message)
 
-    override fun onDestroy() { super.onDestroy(); worker.shutdownNow() }
+    override fun onDestroy() { speechTts?.stop(); speechTts?.shutdown(); super.onDestroy(); worker.shutdownNow() }
 
     companion object {
+        const val FILE_REQUEST = 7101
+        const val SPEECH_REQUEST = 7102
         const val CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
         const val CODEX_BASE = "https://chatgpt.com/backend-api/codex"
         const val FALLBACK_VERSION = "0.144.1"
     }
+}
+
+private class GitHubTokenStore(private val activity: Activity) {
+    private val prefs = activity.getSharedPreferences("github_secure", Activity.MODE_PRIVATE)
+    private val alias = "github_personal_access_token_key"
+
+    private fun key(): SecretKey {
+        val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getKey(alias, null) as? SecretKey
+        if (existing != null) return existing
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(true).build())
+        return generator.generateKey()
+    }
+
+    fun write(token: String) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val encrypted = cipher.doFinal(token.toByteArray(StandardCharsets.UTF_8))
+        prefs.edit()
+            .putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .putString("data", Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            .apply()
+    }
+
+    fun read(): String? = try {
+        val iv = Base64.decode(prefs.getString("iv", null), Base64.NO_WRAP)
+        val data = Base64.decode(prefs.getString("data", null), Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
+        String(cipher.doFinal(data), StandardCharsets.UTF_8).takeIf { it.isNotBlank() }
+    } catch (_: Exception) { null }
+
+    fun clear() { prefs.edit().remove("iv").remove("data").apply() }
 }
 
 private class SecureSessionStore(private val activity: Activity) {
@@ -394,6 +1229,7 @@ private class SecureSessionStore(private val activity: Activity) {
         prefs.edit().putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
             .putString("data", Base64.encodeToString(encrypted, Base64.NO_WRAP)).apply()
     }
+    fun clear() { prefs.edit().remove("iv").remove("data").apply() }
     fun read(): MainActivity.Session? = try {
         val iv = Base64.decode(prefs.getString("iv", null), Base64.NO_WRAP)
         val data = Base64.decode(prefs.getString("data", null), Base64.NO_WRAP)

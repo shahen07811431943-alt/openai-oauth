@@ -945,7 +945,7 @@ class MainActivity : Activity() {
                 if (auth.expiresAt < System.currentTimeMillis() + 60_000 && auth.refresh != null) auth = refreshSession()
                 val body = JSONObject()
                     .put("model", model)
-                    .put("instructions", "You are the integrated assistant for the full Termux environment embedded in this same application. Treat Termux as your local Linux workspace. Before unfamiliar work, call termux_get_environment; use termux_list_directory, termux_read_file, termux_installed_packages and termux_search_packages to inspect it. Use termux_run_command for short commands. For any long-running build, test suite, package installation, server or script, call termux_start_job and keep its job_id. Then repeatedly call termux_get_job_status to observe whether it is running, read the latest output, diagnose progress or errors, and continue polling until the state is completed. Never abandon a running job or infer success from a start response. A job is successful only when its final EXIT_CODE is 0; nonzero exit codes require diagnosis, a fix and a new run. Use termux_read_file and termux_list_directory to inspect source files and artifacts, and verify expected outputs actually exist. Keep the user informed about meaningful progress and blockers. Use the supplied cwd when working inside an existing project. Commands run as the normal Termux app user, not root. Ask for approval for destructive, privilege-escalating, sensitive-file or outbound data-transfer actions. Never request or print private credentials, tokens or key material.")
+                    .put("instructions", "You are the integrated assistant for the full Termux environment embedded in this same application. Treat Termux as your local Linux workspace. Before unfamiliar work, call termux_get_environment; use termux_list_directory, termux_read_file, termux_installed_packages and termux_search_packages to inspect it. Use termux_run_command for short commands. For any long-running build, test suite, package installation, server or script, call termux_start_job and keep its job_id. Then repeatedly call termux_get_job_status (wait_seconds 3–10) to observe whether it is running, read the latest output, diagnose progress or errors, and continue polling until the state is completed. Avoid rapid polling. Never abandon a running job or infer success from a start response. A job is successful only when its final EXIT_CODE is 0; nonzero exit codes require diagnosis, a fix and a new run. Use termux_read_file and termux_list_directory to inspect source files and artifacts, and verify expected outputs actually exist. Keep the user informed about meaningful progress and blockers. Use the supplied cwd when working inside an existing project. Commands run as the normal Termux app user, not root. Ask for approval for destructive, privilege-escalating, sensitive-file or outbound data-transfer actions. Never request or print private credentials, tokens or key material.")
                     .put("input", JSONArray(uiPrefs.getString("messages_$conversationId", "[]")))
                     .put("stream", true)
                     .put("store", false)
@@ -971,7 +971,7 @@ class MainActivity : Activity() {
                 var roundInput = JSONArray(body.getJSONArray("input").toString())
                 var answer = ""
                 var rounds = 0
-                while (rounds < 6) {
+                while (rounds < 30) {
                     body.put("input", roundInput)
                     var response = codexResponse(auth, body)
                     if (response.first == 401) {
@@ -1030,7 +1030,7 @@ class MainActivity : Activity() {
                     }
                     rounds++
                 }
-                if (answer.isBlank()) throw Exception("تجاوز الوكيل الحد الآمن لجولات الأدوات أو لم يُرجع رداً نهائياً.")
+                if (answer.isBlank()) throw Exception("تجاوز الوكيل الحد الآمن (30 جولة أدوات) أو لم يُرجع رداً نهائياً.")
                 runOnUiThread {
                     lastAnswer = answer
                     val completedHistory = try { JSONArray(uiPrefs.getString("messages_$conversationId", "[]")) } catch (_: Exception) { JSONArray() }

@@ -41,6 +41,7 @@ class MainActivity : Activity() {
     private lateinit var sendButton: Button
     private lateinit var loginButton: Button
     private val models = mutableListOf<String>()
+    private var selectedModel: String? = null
     private lateinit var screenHost: FrameLayout
     private lateinit var shell: LinearLayout
     private lateinit var drawer: LinearLayout
@@ -242,6 +243,13 @@ class MainActivity : Activity() {
         account.addView(label("النماذج المتاحة في حسابك", 14f, C_TEXT, true))
         modelSpinner = Spinner(this)
         modelSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, if (models.isEmpty()) listOf("سجّل الدخول لتحميل النماذج") else models)
+        selectedModel?.let { chosen -> val index = models.indexOf(chosen); if (index >= 0) modelSpinner.setSelection(index) }
+        modelSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                selectedModel = models.getOrNull(position)
+            }
+        }
         account.addView(modelSpinner, LinearLayout.LayoutParams(-1, dp(48)))
         account.addView(button("تحديث قائمة النماذج", { loadModels() }), LinearLayout.LayoutParams(-1, dp(46)))
         account.addView(button("تسجيل الخروج", { logout() }), LinearLayout.LayoutParams(-1, dp(46)))
@@ -271,7 +279,7 @@ class MainActivity : Activity() {
     private fun saveChat() { uiPrefs.edit().putString("chat_text", chat.text.toString()).apply() }
     private fun logout() {
         store.clear()
-        session = null; models.clear(); liteModels.clear()
+        session = null; models.clear(); liteModels.clear(); selectedModel = null
         status.text = "تم تسجيل الخروج"
         chat.text = "تم تسجيل الخروج من الحساب. يمكنك تسجيل الدخول مجدداً من الإعدادات."
         saveChat()
@@ -415,11 +423,17 @@ class MainActivity : Activity() {
                     if (slug.isNotBlank() && item.opt("supported_in_api") != false && (visibility.isBlank() || visibility == "list")) found.add(slug)
                 }
                 if (found.isEmpty()) throw Exception("لم يرجع الحساب نماذج متاحة")
+                val previousSelection = selectedModel
                 models.clear(); models.addAll(found.distinct().sorted())
+                selectedModel = previousSelection?.takeIf { models.contains(it) } ?: models.firstOrNull()
                 liteModels.clear()
                 for (i in 0 until array.length()) { val item = array.optJSONObject(i) ?: continue; if (item.optBoolean("use_responses_lite", false)) liteModels.add(item.optString("slug")) }
                 runOnUiThread {
-                    if (::modelSpinner.isInitialized) modelSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, models)
+                    if (::modelSpinner.isInitialized) {
+                        modelSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, models)
+                        val selectedIndex = models.indexOf(selectedModel).coerceAtLeast(0)
+                        modelSpinner.setSelection(selectedIndex)
+                    }
                     status.text = "الاتصال ناجح • تم اكتشاف ${models.size} نموذجاً من حسابك"
                     saveChat()
                 }
@@ -433,7 +447,7 @@ class MainActivity : Activity() {
         val text = prompt.text.toString().trim()
         if (text.isEmpty()) { prompt.error = "اكتب رسالة أولاً"; return }
         if (models.isEmpty()) { status.text = "سجّل الدخول وحمّل النماذج من الإعدادات أولاً"; return }
-        val model = modelSpinner.selectedItem?.toString()?.takeIf { models.contains(it) } ?: models.first()
+        val model = selectedModel?.takeIf { models.contains(it) } ?: models.first()
         chat.append("\n\nأنت:\n$text\n\nالمساعد • $model:\nجارٍ إرسال الطلب واستقبال الرد...")
         saveChat()
         prompt.setText("")

@@ -34,6 +34,9 @@ import android.util.Log
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import java.util.Locale
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
@@ -51,6 +54,7 @@ class MainActivity : Activity() {
     private lateinit var chatScreen: LinearLayout
     private lateinit var chatScroll: ScrollView
     private var currentScreen = "chat"
+    private val screenBackStack = mutableListOf<String>()
     private val uiPrefs by lazy { getSharedPreferences("assistant_ui", MODE_PRIVATE) }
     private val lightTheme get() = uiPrefs.getBoolean("light_theme", false)
     private val C_BG get() = if (lightTheme) Color.rgb(246, 248, 252) else Color.rgb(12, 18, 30)
@@ -72,6 +76,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.rgb(12, 18, 30)
+        window.navigationBarColor = Color.rgb(12, 18, 30)
         activeConversationId = uiPrefs.getString("active_conversation", "default") ?: "default"
         selectedModel = uiPrefs.getString("selected_model", null)
         speechTts = TextToSpeech(this) { result -> if (result == TextToSpeech.SUCCESS) speechTts?.language = Locale.getDefault() }
@@ -107,6 +114,11 @@ class MainActivity : Activity() {
 
     private fun buildUi() {
         val frame = FrameLayout(this).apply { setBackgroundColor(C_BG) }
+        ViewCompat.setOnApplyWindowInsetsListener(frame) { view, insets ->
+            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            view.setPadding(0, systemBars.top, 0, systemBars.bottom)
+            insets
+        }
         shell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(C_BG) }
         val toolbar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -132,6 +144,7 @@ class MainActivity : Activity() {
         drawer.visibility = View.GONE
         frame.addView(drawer, FrameLayout.LayoutParams(dp(292), -1, Gravity.START))
         setContentView(frame)
+        ViewCompat.requestApplyInsets(frame)
         chatScreen = buildChatScreen()
         showScreen("chat")
     }
@@ -169,7 +182,11 @@ class MainActivity : Activity() {
         sendButton = button("إرسال  ↑", { sendMessage() }, true)
         actions.addView(sendButton)
         composer.addView(actions)
-        val lp = LinearLayout.LayoutParams(-1, -2); lp.topMargin = dp(10)
+        val composerWidth = minOf(resources.displayMetrics.widthPixels - dp(64), dp(520)).coerceAtLeast(dp(240))
+        val lp = LinearLayout.LayoutParams(composerWidth, -2).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dp(10)
+        }
         page.addView(composer, lp)
         restoreChat()
         return page
@@ -217,7 +234,31 @@ class MainActivity : Activity() {
 
     private fun toggleDrawer() { drawer.visibility = if (drawer.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
 
-    private fun showScreen(key: String) {
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (::drawer.isInitialized && drawer.visibility == View.VISIBLE) {
+            drawer.visibility = View.GONE
+            return
+        }
+        if (screenBackStack.isNotEmpty()) {
+            val previous = screenBackStack.removeAt(screenBackStack.lastIndex)
+            showScreen(previous, addToBackStack = false)
+            return
+        }
+        if (currentScreen != "chat") {
+            showScreen("chat", addToBackStack = false)
+            return
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("الخروج من التطبيق")
+            .setMessage("هل تريد إغلاق التطبيق الآن؟")
+            .setNegativeButton("البقاء", null)
+            .setPositiveButton("خروج") { _, _ -> finish() }
+            .show()
+    }
+
+    private fun showScreen(key: String, addToBackStack: Boolean = true) {
+        if (key != currentScreen && addToBackStack) screenBackStack.add(currentScreen)
         currentScreen = key
         screenHost.removeAllViews()
         val view = when (key) {

@@ -732,13 +732,40 @@ class MainActivity : Activity() {
                     body.put("include", JSONArray().put("reasoning.encrypted_content"))
                     body.put("parallel_tool_calls", false)
                 }
-                var response = codexResponse(auth, body)
-                if (response.first == 401) {
-                    auth = refreshSession()
-                    response = codexResponse(auth, body)
+                val toolEnabled = !liteModels.contains(model)
+                if (toolEnabled) body.put("tools", CodexToolRuntime.definitions()).put("tool_choice", "auto")
+                var roundInput = JSONArray(body.getJSONArray("input").toString())
+                var answer = ""
+                var rounds = 0
+                while (rounds < 6) {
+                    body.put("input", roundInput)
+                    var response = codexResponse(auth, body)
+                    if (response.first == 401) {
+                        auth = refreshSession()
+                        response = codexResponse(auth, body)
+                    }
+                    if (response.first !in 200..299) throw HttpFailure(response.first, extractError(response.second, response.first))
+                    val turn = parseSseTurn(response.second)
+                    if (turn.calls.length() == 0) {
+                        answer = turn.text
+                        break
+                    }
+                    if (!toolEnabled) throw Exception("الأدوات غير مدعومة لهذا النموذج.")
+                    for (i in 0 until turn.calls.length()) {
+                        val call = turn.calls.getJSONObject(i)
+                        val name = call.optString("name")
+                        val callId = call.optString("call_id")
+                        val args = try { JSONObject(call.optString("arguments", "{}")) } catch (_: Exception) { JSONObject() }
+                        val output = CodexToolRuntime.execute(this, name, args) { message -> requestToolApproval(message) }
+                        roundInput.put(JSONObject().put("type", "function_call")
+                            .put("call_id", callId).put("name", name).put("arguments", args.toString()))
+                        roundInput.put(JSONObject().put("type", "function_call_output")
+                            .put("call_id", callId).put("output", output))
+                        recordTask("أداة Codex: $name", if (output.contains("\\"error\\"")) "لم تنفذ: $output" else "تمت معالجة طلب الأداة")
+                    }
+                    rounds++
                 }
-                if (response.first !in 200..299) throw HttpFailure(response.first, extractError(response.second, response.first))
-                val answer = parseSse(response.second)
+                if (answer.isBlank()) throw Exception("تجاوز الوكيل الحد الآمن لجولات الأدوات أو لم يُرجع رداً نهائياً.")
                 runOnUiThread {
                     val current = chat.text.toString().replace("جارٍ إرسال الطلب واستقبال الرد...", answer)
                     chat.text = current
@@ -780,8 +807,11 @@ class MainActivity : Activity() {
         return code to result
     }
 
-    private fun parseSse(raw: String): String {
+    private data class ParsedTurn(val text: String, val calls: JSONArray)
+
+    private fun parseSseTurn(raw: String): ParsedTurn {
         val out = StringBuilder()
+        var calls = JSONArray()
         raw.lineSequence().filter { it.startsWith("data:") }.forEach { line ->
             val data = line.removePrefix("data:").trim()
             if (data.isBlank() || data == "[DONE]") return@forEach
@@ -790,14 +820,20 @@ class MainActivity : Activity() {
                 when (obj.optString("type")) {
                     "response.output_text.delta" -> out.append(obj.optString("delta"))
                     "response.completed" -> {
-                        val response = obj.optJSONObject("response")
-                        val output = response?.optJSONArray("output")
-                        if (out.isEmpty() && output != null) {
+                        val output = obj.optJSONObject("response")?.optJSONArray("output")
+                        if (output != null) {
+                            calls = JSONArray()
                             for (i in 0 until output.length()) {
-                                val content = output.optJSONObject(i)?.optJSONArray("content") ?: continue
-                                for (j in 0 until content.length()) {
-                                    val part = content.optJSONObject(j)
-                                    if (part?.optString("type") == "output_text") out.append(part.optString("text"))
+                                val item = output.optJSONObject(i) ?: continue
+                                when (item.optString("type")) {
+                                    "function_call" -> calls.put(item)
+                                    "message" -> {
+                                        val content = item.optJSONArray("content") ?: continue
+                                        for (j in 0 until content.length()) {
+                                            val part = content.optJSONObject(j)
+                                            if (part?.optString("type") == "output_text" && out.isEmpty()) out.append(part.optString("text"))
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -808,8 +844,23 @@ class MainActivity : Activity() {
                 if (e.message?.startsWith("{") == true) throw e
             }
         }
-        if (out.isEmpty()) throw Exception("وصلت استجابة لكن لم أستطع استخراج نص الرد. راجع تفاصيل SSE في السجل.")
-        return out.toString()
+        return ParsedTurn(out.toString(), calls)
+    }
+
+    private fun requestToolApproval(message: String): Boolean {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val approved = java.util.concurrent.atomic.AtomicBoolean(false)
+        runOnUiThread {
+            android.app.AlertDialog.Builder(this)
+                .setTitle("تأكيد إجراء الوكيل")
+                .setMessage(message)
+                .setPositiveButton("السماح") { _, _ -> approved.set(true); latch.countDown() }
+                .setNegativeButton("رفض") { _, _ -> latch.countDown() }
+                .setOnCancelListener { latch.countDown() }
+                .show()
+        }
+        return try { latch.await(90, java.util.concurrent.TimeUnit.SECONDS) && approved.get() }
+        catch (_: InterruptedException) { Thread.currentThread().interrupt(); false }
     }
 
     private fun accountId(vararg tokens: String?): String? {

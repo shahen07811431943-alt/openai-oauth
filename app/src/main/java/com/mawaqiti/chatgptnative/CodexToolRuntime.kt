@@ -93,18 +93,22 @@ internal object CodexToolRuntime {
             "termux_delete_path" -> deletePath(activity, args, approve)
             "termux_run_command" -> {
                 val command = args.optString("command").trim()
-                val cwd = args.optString("cwd").trim().takeIf { it.isNotBlank() }
+                val cwdRaw = args.optString("cwd").trim().takeIf { it.isNotBlank() }
+                val cwd = if (cwdRaw == null) null else TermuxAgentPolicy.normalizeWorkspacePath(cwdRaw)
+                    ?: return error("Working directory is outside the approved workspace or contains an unsafe path.")
                 val timeout = args.optInt("timeout_seconds", 90).coerceIn(1, 180)
-                if (risky(command) && !approve("الأمر قد يكون مدمراً أو يصل إلى بيانات حساسة أو ينقل بيانات إلى الخارج. هل تسمح؟\\n\\n${command.take(1600)}")) {
+                if (command.isBlank() || command.length > 20_000) return error("Command must contain 1–20000 characters.")
+                if (TermuxAgentPolicy.requiresApproval(command) && !approve("الأمر قد يحذف بيانات أو يرفع الصلاحيات أو ينقل بيانات إلى الخارج. هل تسمح؟\\n\\n${command.take(1600)}")) {
                     error("User declined the command.")
-                } else runTermux(activity, command, cwd, timeout, "تنفيذ أمر Termux")
+                } else runTermux(activity, workspaceCommand(command, cwd), null, timeout, "تنفيذ أمر Termux")
             }
             "termux_start_job" -> {
                 val command = args.optString("command").trim()
-                val cwd = normalizeWorkdir(args.optString("cwd").trim().takeIf { it.isNotBlank() })
-                if (command.isBlank()) return error("Command is required.")
-                if (!workspacePath(cwd)) return error("Working directory must be inside Termux home or shared storage.")
-                if (risky(command) && !approve("This long-running command may be destructive, access sensitive data or transfer data outside. Allow it?\n\n" + command.take(1600))) {
+                val cwdRaw = args.optString("cwd").trim().takeIf { it.isNotBlank() }
+                val cwd = if (cwdRaw == null) TERMUX_HOME else TermuxAgentPolicy.normalizeWorkspacePath(cwdRaw)
+                    ?: return error("Working directory is outside the approved workspace or contains an unsafe path.")
+                if (command.isBlank() || command.length > 20_000) return error("Command must contain 1–20000 characters.")
+                if (TermuxAgentPolicy.requiresApproval(command) && !approve("This command may delete data, escalate privileges or transfer data outside. Allow it?\\n\\n" + command.take(1600))) {
                     error("User declined the command.")
                 } else startJob(activity, command, cwd)
             }
@@ -113,26 +117,27 @@ internal object CodexToolRuntime {
                 val dir = JOBS_HOME + "/" + id
                 val waitSeconds = args.optInt("wait_seconds", 3).coerceIn(1, 10)
                 val command = "sleep " + waitSeconds + "; if [ -f " + quote(dir + "/exit_code") + " ]; then printf 'STATE=completed\\nEXIT_CODE='; cat " + quote(dir + "/exit_code") +
-                    "; elif [ -f " + quote(dir + "/pid") + " ] && kill -0 \$(cat " + quote(dir + "/pid") + ") 2>/dev/null; then printf 'STATE=running\\n'; else printf 'STATE=unknown\\n'; fi; printf '\\n--- LATEST OUTPUT ---\\n'; tail -n 100 " + quote(dir + "/output.log") + " 2>/dev/null || true"
+                    "; elif [ -f " + quote(dir + "/pid") + " ] && kill -0 \\$(cat " + quote(dir + "/pid") + ") 2>/dev/null; then printf 'STATE=running\\n'; else printf 'STATE=unknown\\n'; fi; printf '\\n--- LATEST OUTPUT ---\\n'; tail -n 120 " + quote(dir + "/output.log") + " 2>/dev/null || true"
                 runTermux(activity, command, null, 25, "متابعة عملية Termux")
             }
             "termux_stop_job" -> {
                 val id = validJobId(args.optString("job_id")) ?: return error("Invalid job_id.")
                 if (!approve("هل توافق على إرسال إشارة إيقاف لعملية Termux رقم " + id + "؟")) return error("User declined stopping the job.")
                 val dir = JOBS_HOME + "/" + id
-                val command = "if [ -f " + quote(dir + "/pid") + " ]; then p=\$(cat " + quote(dir + "/pid") + "); kill -TERM \$p 2>/dev/null && echo STOP_SIGNAL_SENT || echo PROCESS_NOT_RUNNING; else echo JOB_NOT_FOUND; fi"
+                val command = "if [ -f " + quote(dir + "/pid") + " ]; then p=\\$(cat " + quote(dir + "/pid") + "); pkill -TERM -P \\$p 2>/dev/null || true; kill -TERM \\$p 2>/dev/null && echo STOP_SIGNAL_SENT || echo PROCESS_NOT_RUNNING; else echo JOB_NOT_FOUND; fi"
                 runTermux(activity, command, null, 20, "إيقاف عملية Termux")
             }
             "termux_list_directory" -> {
-                val path = normalizeWorkdir(args.optString("path").trim().ifBlank { TERMUX_HOME })
-                if (!workspacePath(path)) return error("المسار خارج Termux home أو shared storage.")
-                runTermux(activity, "ls -la -- ${quote(path)}", null, 30, "عرض مجلد Termux")
+                val pathValue = args.optString("path").trim().ifBlank { TERMUX_HOME }
+                val path = TermuxAgentPolicy.normalizeWorkspacePath(pathValue)
+                    ?: return error("المسار خارج مساحة العمل المسموحة أو يحتوي على ..")
+                runTermux(activity, guardedExistingPath(path, "ls -la -- \\$TARGET"), null, 30, "عرض مجلد Termux")
             }
             "termux_read_file" -> {
-                val path = normalizeWorkdir(args.optString("path").trim())
-                if (!workspacePath(path)) return error("قراءة الملفات متاحة داخل Termux home أو shared storage فقط.")
-                if (sensitive(path) && !approve("الملف قد يحتوي مفاتيح أو بيانات دخول. هل تسمح بقراءته؟\\n$path")) error("User declined sensitive file access.")
-                else runTermux(activity, "cat -- ${quote(path)}", null, 45, "قراءة ملف Termux")
+                val path = TermuxAgentPolicy.normalizeWorkspacePath(args.optString("path").trim())
+                    ?: return error("قراءة الملفات متاحة داخل Termux home أو shared storage فقط.")
+                if (TermuxAgentPolicy.isSensitivePath(path) && !approve("الملف قد يحتوي مفاتيح أو بيانات دخول. هل تسمح بقراءته؟\\n$path")) error("User declined sensitive file access.")
+                else runTermux(activity, guardedExistingPath(path, "cat -- \\$TARGET"), null, 45, "قراءة ملف Termux")
             }
             "termux_installed_packages" -> runTermux(activity, "dpkg-query -W 2>/dev/null | head -n 300", null, 45, "قائمة حزم Termux")
             "termux_search_packages" -> {

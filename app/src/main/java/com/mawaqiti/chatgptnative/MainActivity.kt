@@ -53,6 +53,7 @@ class MainActivity : Activity() {
     private lateinit var drawer: LinearLayout
     private lateinit var chatScreen: LinearLayout
     private lateinit var chatScroll: ScrollView
+    private lateinit var chatWelcome: LinearLayout
     private var currentScreen = "chat"
     private val screenBackStack = mutableListOf<String>()
     private val uiPrefs by lazy { getSharedPreferences("assistant_ui", MODE_PRIVATE) }
@@ -151,13 +152,12 @@ class MainActivity : Activity() {
 
     private fun buildChatScreen(): LinearLayout {
         val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(4), dp(14), dp(8)) }
-        val welcome = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(8), dp(5), dp(8), dp(5))
+        chatWelcome = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(8), dp(3), dp(8), dp(3))
         }
-        welcome.addView(label("✦", 32f, Color.rgb(105, 166, 255), true).apply { gravity = Gravity.CENTER })
-        welcome.addView(label("كيف أستطيع مساعدتك؟", 21f, C_TEXT, true).apply { gravity = Gravity.CENTER })
-        welcome.addView(label("أرسل طلبك وسأساعدك باستخدام اتصال Codex الحالي", 12f, C_MUTED).apply { gravity = Gravity.CENTER })
-        page.addView(welcome)
+        chatWelcome.addView(label("كيف أستطيع مساعدتك؟", 18f, C_TEXT, true).apply { gravity = Gravity.CENTER })
+        chatWelcome.addView(label("أرسل طلبك عبر اتصال Codex الحالي", 11f, C_MUTED).apply { gravity = Gravity.CENTER })
+        page.addView(chatWelcome, LinearLayout.LayoutParams(-1, -2))
         chat = label("ابدأ محادثة جديدة بكتابة رسالتك في الأسفل.", 14f, C_TEXT)
         chat.setPadding(dp(12), dp(12), dp(12), dp(12))
         chat.gravity = Gravity.TOP or Gravity.START
@@ -170,30 +170,45 @@ class MainActivity : Activity() {
         chatScroll.background = rounded(C_PANEL, 18)
         page.addView(chatScroll, LinearLayout.LayoutParams(-1, 0, 1f))
         val composer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(6), dp(10), dp(6))
-            background = rounded(C_CARD, 20)
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_RTL
+            setPadding(dp(5), dp(4), dp(5), dp(4))
+            minimumHeight = dp(50)
+            background = rounded(C_CARD, 16)
         }
         prompt = EditText(this).apply {
-            hint = "اكتب رسالتك إلى المساعد..."
-            setTextColor(C_TEXT); setHintTextColor(C_MUTED); textSize = 15f
-            setBackgroundColor(Color.TRANSPARENT); minLines = 1; maxLines = 5
+            hint = "اكتب رسالتك..."
+            setTextColor(C_TEXT); setHintTextColor(C_MUTED); textSize = 14f
+            setBackgroundColor(Color.TRANSPARENT)
+            minLines = 1; maxLines = 3
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
             textDirection = View.TEXT_DIRECTION_FIRST_STRONG
-            setPadding(dp(6), dp(8), dp(6), dp(8))
+            setPadding(dp(7), dp(4), dp(7), dp(4))
         }
-        composer.addView(prompt, LinearLayout.LayoutParams(-1, -2))
-        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        actions.addView(button("＋", { chooseTextFile() }))
-        actions.addView(button("🎙", { startVoiceInput() }))
-        actions.addView(button("🔊", { speakLastAnswer() }))
-        actions.addView(label("يُرسل إلى نموذج Codex المحدد من الإعدادات", 10f, C_MUTED), LinearLayout.LayoutParams(0, -2, 1f))
-        sendButton = button("إرسال  ↑", { sendMessage() }, true)
-        sendButton.minHeight = dp(38)
-        sendButton.minimumHeight = dp(38)
-        sendButton.minWidth = dp(68)
-        sendButton.minimumWidth = dp(68)
-        actions.addView(sendButton)
-        composer.addView(actions)
-        val lp = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) }
+        sendButton = button("↑", { sendMessage() }, true).apply {
+            textSize = 18f
+            minHeight = dp(38); minimumHeight = dp(38)
+            minWidth = dp(40); minimumWidth = dp(40)
+            setPadding(0, 0, 0, 0)
+        }
+        composer.addView(sendButton, LinearLayout.LayoutParams(dp(40), dp(40)))
+        fun addComposerAction(symbol: String, description: String, action: () -> Unit) {
+            val control = TextView(this).apply {
+                text = symbol; contentDescription = description
+                gravity = Gravity.CENTER; textSize = 18f; setTextColor(C_TEXT)
+                background = rounded(C_PANEL, 11)
+                setOnClickListener { action() }
+            }
+            composer.addView(control, LinearLayout.LayoutParams(dp(34), dp(38)).apply {
+                marginStart = dp(3); marginEnd = dp(3)
+            })
+        }
+        addComposerAction("🔊", "قراءة آخر رد", { speakLastAnswer() })
+        addComposerAction("🎙", "إدخال صوتي", { startVoiceInput() })
+        addComposerAction("＋", "إرفاق ملف نصي", { chooseTextFile() })
+        composer.addView(prompt, LinearLayout.LayoutParams(0, dp(42), 1f))
+        val lp = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }
         page.addView(composer, lp)
         restoreChat()
         return page
@@ -583,6 +598,7 @@ class MainActivity : Activity() {
     private fun restoreChat() {
         val saved = uiPrefs.getString("thread_$activeConversationId", null) ?: uiPrefs.getString("chat_text", null)
         if (!saved.isNullOrBlank()) chat.text = saved
+        chatWelcome.visibility = if (saved.isNullOrBlank() || saved == "ابدأ محادثة جديدة بكتابة رسالتك في الأسفل.") View.VISIBLE else View.GONE
     }
     private fun saveChat() {
         val text = chat.text.toString()
@@ -776,7 +792,9 @@ class MainActivity : Activity() {
         val history = try { JSONArray(uiPrefs.getString("messages_$conversationId", "[]")) } catch (_: Exception) { JSONArray() }
         history.put(JSONObject().put("role", "user").put("content", text))
         uiPrefs.edit().putString("messages_$conversationId", history.toString()).apply()
+        chatWelcome.visibility = View.GONE
         chat.append("\n\nأنت:\n$text\n\nالمساعد • $model:\nجارٍ إرسال الطلب واستقبال الرد...")
+        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
         recordTask("إرسال إلى $model: ${text.take(45)}", "قيد التنفيذ")
         saveChat()
         prompt.setText("")

@@ -179,9 +179,10 @@ internal object CodexToolRuntime {
 
     /** Canonical physical-path check prevents ../ and symlink escapes from the shared workspace. */
     private fun workspaceCase(target: String = "\$TARGET"): String =
-        "case \"$target\" in " +
-            quote(TERMUX_HOME) + "|" + quote(TERMUX_HOME + "/") + "*|" +
-            quote(TermuxAgentPolicy.SHARED) + "|" + quote(TermuxAgentPolicy.SHARED + "/") + "*|/sdcard|/sdcard/*) " +
+        "home_real=\$(realpath -m -- \"\$HOME\"); shared_real=\$(realpath -m -- " + quote(TermuxAgentPolicy.SHARED) + "); " +
+            "case \"$target\" in " +
+            quote(TERMUX_HOME) + "|" + quote(TERMUX_HOME + "/") + "*|\"\$home_real\"|\"\$home_real\"/*|" +
+            quote(TermuxAgentPolicy.SHARED) + "|" + quote(TermuxAgentPolicy.SHARED + "/") + "*|\"\$shared_real\"|\"\$shared_real\"/*|/sdcard|/sdcard/*) " +
             ";; *) echo 'PATH_OUTSIDE_WORKSPACE'; exit 126 ;; esac"
 
     private fun guardedExistingPath(path: String, action: String): String =

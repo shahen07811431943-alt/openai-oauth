@@ -285,10 +285,11 @@ class MainActivity : Activity() {
         val model = selectedModel ?: "لم يتم اختيار نموذج"
         val supportsTools = selectedModel != null && !liteModels.contains(selectedModel)
         box.addView(label("النموذج الحالي: $model", 12f, C_TEXT, true))
-        box.addView(label(if (supportsTools) "أدوات الجهاز المحلية مضافة إلى طلبات Codex. العمليات الحساسة تتطلب موافقتك." else "النموذج الحالي مصنف Responses-Lite؛ فحص الأدوات غير متاح له حالياً.", 12f, if (supportsTools) Color.rgb(74, 190, 130) else C_MUTED))
+        val canScanCloud = selectedModel != null && session != null
+        box.addView(label(if (supportsTools) "أدوات الجهاز المحلية مضافة إلى طلبات Codex. العمليات الحساسة تتطلب موافقتك." else "النموذج الحالي Responses-Lite؛ سيختبر الفحص دعم الأدوات السحابية مباشرة دون تغيير وضع الاتصال.", 12f, if (supportsTools) Color.rgb(74, 190, 130) else C_MUTED))
         box.addView(sectionTitle("اكتشاف الأدوات السحابية"))
         box.addView(label("يفحص التطبيق قبول واجهة Codex للأدوات السحابية الموثقة، ثم يسجل هل استُخدمت فعلياً أم قُبل تعريفها فقط. هذا الفحص لا يكشف تلقائياً كل خدمات حساب ChatGPT أو الاتصالات الخاصة غير المهيأة.", 12f, C_MUTED))
-        box.addView(button("فحص الأدوات السحابية الآن", { discoverCloudTools() }, true).apply { isEnabled = supportsTools })
+        box.addView(button("فحص الأدوات السحابية الآن", { discoverCloudTools() }, true).apply { isEnabled = canScanCloud })
         val scan = try { JSONArray(uiPrefs.getString("cloud_discovery", "[]")) } catch (_: Exception) { JSONArray() }
         val enabledCloud = try { JSONArray(uiPrefs.getString("cloud_enabled_tools", "[]")) } catch (_: Exception) { JSONArray() }
         box.addView(label("الأدوات السحابية المفعّلة للمحادثة: " +
@@ -329,7 +330,6 @@ class MainActivity : Activity() {
 
     private fun discoverCloudTools() {
         val model = selectedModel ?: run { status.text = "اختر نموذجاً أولاً"; return }
-        if (liteModels.contains(model)) { status.text = "هذا النموذج يستخدم وضع Responses-Lite؛ تم إيقاف الفحص حفاظاً على توافق الاتصال."; return }
         val authAtStart = session ?: run { status.text = "سجّل الدخول أولاً"; return }
         status.text = "جارٍ فحص الأدوات السحابية عبر اتصال Codex الحالي..."
         recordTask("بدء اكتشاف الأدوات السحابية • $model", "قيد التنفيذ")

@@ -285,8 +285,26 @@ class MainActivity : Activity() {
         val model = selectedModel ?: "لم يتم اختيار نموذج"
         val supportsTools = selectedModel != null && !liteModels.contains(selectedModel)
         box.addView(label("النموذج الحالي: $model", 12f, C_TEXT, true))
-        box.addView(label(if (supportsTools) "أدوات الجهاز مضافة إلى طلبات Codex لهذا النموذج. كل إجراء يغيّر حالة الجهاز يحتاج موافقتك." else "هذا النموذج غير مفعّل حالياً لاستدعاء أدوات الجهاز. اختر نموذجاً آخر من الإعدادات إذا كانت الأدوات مطلوبة.", 12f, if (supportsTools) Color.rgb(74, 190, 130) else C_MUTED))
-        box.addView(sectionTitle("الأدوات التي يستطيع الوكيل استدعاءها"))
+        box.addView(label(if (supportsTools) "أدوات الجهاز المحلية مضافة إلى طلبات Codex. العمليات الحساسة تتطلب موافقتك." else "النموذج الحالي مصنف Responses-Lite؛ فحص الأدوات غير متاح له حالياً.", 12f, if (supportsTools) Color.rgb(74, 190, 130) else C_MUTED))
+        box.addView(sectionTitle("اكتشاف الأدوات السحابية"))
+        box.addView(label("يفحص التطبيق قبول واجهة Codex للأدوات السحابية الموثقة، ثم يسجل هل استُخدمت فعلياً أم قُبل تعريفها فقط. هذا الفحص لا يكشف تلقائياً كل خدمات حساب ChatGPT أو الاتصالات الخاصة غير المهيأة.", 12f, C_MUTED))
+        box.addView(button("فحص الأدوات السحابية الآن", { discoverCloudTools() }, true).apply { isEnabled = supportsTools })
+        val scan = try { JSONArray(uiPrefs.getString("cloud_discovery", "[]")) } catch (_: Exception) { JSONArray() }
+        if (scan.length() > 0) {
+            box.addView(label("آخر فحص: ${scan.length()} نتيجة", 13f, C_TEXT, true))
+            for (i in 0 until scan.length()) {
+                val item = scan.optJSONObject(i) ?: continue
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL; setPadding(dp(11), dp(8), dp(11), dp(8)); background = rounded(C_PANEL)
+                    addView(label(item.optString("tool_type"), 13f, C_TEXT, true))
+                    addView(label(item.optString("status"), 11f, C_MUTED))
+                    addView(button("نسخ نتيجة الفحص", { copyText(item.toString(2), "نتيجة فحص الأداة") }))
+                }
+                box.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+            }
+            box.addView(button("نسخ تقرير اكتشاف الأدوات كاملاً", { copyText(scan.toString(2), "تقرير اكتشاف الأدوات") }))
+        } else box.addView(label("لم يُجرَ فحص سحابي بعد.", 12f, C_MUTED))
+        box.addView(sectionTitle("أدوات الهاتف المحلية"))
         box.addView(label("• get_device_info — معلومات الجهاز وإصدار Android\n• get_current_time — الوقت والمنطقة الزمنية\n• list_launcher_apps — التطبيقات القابلة للتشغيل\n• open_url — فتح رابط HTTPS بعد موافقتك\n• open_app — تشغيل تطبيق بعد موافقتك", 13f, C_TEXT))
         box.addView(button("عرض التطبيقات القابلة للتشغيل", {
             try {
@@ -297,17 +315,92 @@ class MainActivity : Activity() {
                     .setMessage(lines.joinToString("\n").ifBlank { "لم يتم العثور على تطبيقات." }).setPositiveButton("إغلاق", null).show()
             } catch (e: Exception) { Toast.makeText(this, safeError(e), Toast.LENGTH_LONG).show() }
         }))
-        box.addView(button("نسخ آخر رد", {
-            val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
-            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("آخر رد", lastAnswer.ifBlank { chat.text.toString() }))
-            Toast.makeText(this, "تم النسخ", Toast.LENGTH_SHORT).show()
-        }))
+        box.addView(button("نسخ آخر رد", { copyText(lastAnswer.ifBlank { chat.text.toString() }, "آخر رد") }))
         box.addView(button("مشاركة آخر رد", {
             val value = lastAnswer.ifBlank { chat.text.toString() }
             startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, value), "مشاركة الرد"))
         }))
-        box.addView(button("فتح المتصفح", { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com"))) }))
         return ScrollView(this).apply { addView(box) }
+    }
+
+    private fun discoverCloudTools() {
+        val model = selectedModel ?: run { status.text = "اختر نموذجاً أولاً"; return }
+        if (liteModels.contains(model)) { status.text = "هذا النموذج يستخدم وضع Responses-Lite؛ تم إيقاف الفحص حفاظاً على توافق الاتصال."; return }
+        val authAtStart = session ?: run { status.text = "سجّل الدخول أولاً"; return }
+        status.text = "جارٍ فحص الأدوات السحابية عبر اتصال Codex الحالي..."
+        recordTask("بدء اكتشاف الأدوات السحابية • $model", "قيد التنفيذ")
+        worker.execute {
+            val probes = listOf(
+                Triple("web_search", JSONObject().put("type", "web_search"),
+                    "استخدم أداة البحث على الويب للعثور على صفحة OpenAI الرسمية التي تشرح أدوات Responses API. أعد عنوان الصفحة ورابطها باختصار."),
+                Triple("code_interpreter", JSONObject().put("type", "code_interpreter").put("container", JSONObject().put("type", "auto")),
+                    "استخدم بيئة تنفيذ التعليمات البرمجية لحساب 137 × 239، ثم أعد الناتج فقط.")
+            )
+            val results = JSONArray()
+            var auth = authAtStart
+            for ((toolType, definition, promptText) in probes) {
+                try {
+                    val body = JSONObject()
+                        .put("model", model)
+                        .put("instructions", "This is an explicit capability test. Use the requested tool if available.")
+                        .put("input", JSONArray().put(JSONObject().put("role", "user").put("content", promptText)))
+                        .put("tools", JSONArray().put(definition))
+                        .put("tool_choice", "required")
+                        .put("stream", true)
+                        .put("store", false)
+                    var response = codexResponse(auth, body)
+                    if (response.first == 401) {
+                        auth = refreshSession()
+                        response = codexResponse(auth, body)
+                    }
+                    val raw = response.second
+                    val toolMarker = when (toolType) {
+                        "web_search" -> "web_search_call"
+                        "code_interpreter" -> "code_interpreter_call"
+                        else -> toolType
+                    }
+                    val invoked = raw.contains(toolMarker)
+                    val accepted = response.first in 200..299
+                    val state = when {
+                        invoked -> "متاحة ومستخدمة فعلياً • HTTP ${response.first}"
+                        accepted -> "قبلت الواجهة الطلب، لكن لم يظهر دليل صريح على تنفيذ الأداة • HTTP ${response.first}"
+                        else -> "لم تُقبل الأداة أو تعذر الوصول إليها • HTTP ${response.first}"
+                    }
+                    val item = JSONObject()
+                        .put("tool_type", toolType)
+                        .put("http_status", response.first)
+                        .put("accepted", accepted)
+                        .put("invoked", invoked)
+                        .put("status", state)
+                        .put("model", model)
+                        .put("checked_at", java.time.OffsetDateTime.now().toString())
+                        .put("response_excerpt", raw.take(8000))
+                    results.put(item)
+                    recordTask("فحص سحابي: $toolType", state, item.toString())
+                } catch (e: Exception) {
+                    val item = JSONObject()
+                        .put("tool_type", toolType)
+                        .put("accepted", false)
+                        .put("invoked", false)
+                        .put("status", "فشل الفحص: ${safeError(e)}")
+                        .put("model", model)
+                        .put("error", safeError(e))
+                    results.put(item)
+                    recordTask("فشل فحص سحابي: $toolType", safeError(e), item.toString())
+                }
+            }
+            uiPrefs.edit().putString("cloud_discovery", results.toString()).apply()
+            runOnUiThread {
+                status.text = "اكتمل فحص الأدوات السحابية: ${results.length()} نتائج. افتح مركز الأدوات لنسخ التقرير."
+                if (currentScreen == "tools") showScreen("tools", addToBackStack = false)
+            }
+        }
+    }
+
+    private fun copyText(value: String, title: String) {
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText(title, value))
+        Toast.makeText(this, "تم نسخ $title", Toast.LENGTH_SHORT).show()
     }
     private fun filesScreen(): View {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
@@ -543,11 +636,12 @@ class MainActivity : Activity() {
 
     private fun tasksScreen(): View {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
-        box.addView(sectionTitle("سجل العمليات"))
-        box.addView(label("يعرض الطلبات التي نفذها التطبيق ونتائجها الفعلية.", 12f, C_MUTED))
+        box.addView(sectionTitle("سجل العمليات والنتائج"))
+        box.addView(label("كل فحص أو طلب أو استدعاء أداة يسجل هنا. يمكنك نسخ نتيجة كل عملية أو التقرير الكامل وإرساله للمراجعة.", 12f, C_MUTED))
+        val log = try { JSONArray(uiPrefs.getString("task_log", "[]")) } catch (_: Exception) { JSONArray() }
+        box.addView(button("نسخ سجل العمليات كاملاً", { copyText(log.toString(2), "سجل العمليات") }, true))
         val scroll = ScrollView(this)
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val log = try { JSONArray(uiPrefs.getString("task_log", "[]")) } catch (_: Exception) { JSONArray() }
         for (i in log.length() - 1 downTo 0) {
             val item = log.optJSONObject(i) ?: continue
             val card = LinearLayout(this).apply {
@@ -556,6 +650,7 @@ class MainActivity : Activity() {
                 background = rounded(C_PANEL)
                 addView(label(item.optString("description"), 13f, C_TEXT, true))
                 addView(label(item.optString("state"), 11f, C_MUTED))
+                addView(button("نسخ تفاصيل هذه العملية ونتيجتها", { copyText(item.toString(2), "تفاصيل العملية") }))
             }
             list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
         }
@@ -565,9 +660,10 @@ class MainActivity : Activity() {
         return box
     }
 
-    private fun recordTask(description: String, state: String) {
+    private fun recordTask(description: String, state: String, details: String = "") {
         val log = try { JSONArray(uiPrefs.getString("task_log", "[]")) } catch (_: Exception) { JSONArray() }
-        log.put(JSONObject().put("description", description).put("state", state).put("time", System.currentTimeMillis()))
+        log.put(JSONObject().put("description", description).put("state", state)
+            .put("details", details.take(10000)).put("time", System.currentTimeMillis()))
         val trimmed = JSONArray()
         for (i in maxOf(0, log.length() - 40) until log.length()) trimmed.put(log.get(i))
         uiPrefs.edit().putString("task_log", trimmed.toString()).apply()

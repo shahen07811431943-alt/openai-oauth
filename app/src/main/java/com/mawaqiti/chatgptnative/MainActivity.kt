@@ -72,6 +72,7 @@ class MainActivity : Activity() {
     private var attachedContext = ""
     private var lastAnswer = ""
     private var speechTts: TextToSpeech? = null
+    @Volatile private var cloudScanRunning = false
 
     data class Session(val access: String, val refresh: String?, val idToken: String?, val accountId: String, val expiresAt: Long)
 
@@ -290,8 +291,8 @@ class MainActivity : Activity() {
         box.addView(sectionTitle("اكتشاف الأدوات السحابية"))
         box.addView(label("يفحص التطبيق قبول واجهة Codex للأدوات السحابية الموثقة، ثم يسجل هل استُخدمت فعلياً أم قُبل تعريفها فقط. هذا الفحص لا يكشف تلقائياً كل خدمات حساب ChatGPT أو الاتصالات الخاصة غير المهيأة.", 12f, C_MUTED))
         box.addView(button("فحص الأدوات السحابية الآن", { discoverCloudTools() }, true).apply { isEnabled = canScanCloud })
-        val scan = try { JSONArray(uiPrefs.getString("cloud_discovery", "[]")) } catch (_: Exception) { JSONArray() }
-        val enabledCloud = try { JSONArray(uiPrefs.getString("cloud_enabled_tools", "[]")) } catch (_: Exception) { JSONArray() }
+        val scan = try { JSONArray(uiPrefs.getString("cloud_discovery_$model", "[]")) } catch (_: Exception) { JSONArray() }
+        val enabledCloud = try { JSONArray(uiPrefs.getString("cloud_enabled_tools_$model", "[]")) } catch (_: Exception) { JSONArray() }
         box.addView(label("الأدوات السحابية المفعّلة للمحادثة: " +
             (if (enabledCloud.length() == 0) "لا توجد أدوات مؤكدة بعد" else (0 until enabledCloud.length()).joinToString("، ") { enabledCloud.optString(it) }),
             12f, if (enabledCloud.length() == 0) C_MUTED else Color.rgb(74, 190, 130)))
@@ -331,7 +332,9 @@ class MainActivity : Activity() {
     private fun discoverCloudTools() {
         val model = selectedModel ?: run { status.text = "اختر نموذجاً أولاً"; return }
         val authAtStart = session ?: run { status.text = "سجّل الدخول أولاً"; return }
-        status.text = "جارٍ فحص الأدوات السحابية عبر اتصال Codex الحالي..."
+        if (cloudScanRunning) { status.text = "الفحص جارٍ بالفعل"; return }
+        cloudScanRunning = true
+        status.text = "جارٍ فحص قدرات النموذج عبر اتصال Codex الحالي..."
         recordTask("بدء اكتشاف الأدوات السحابية • $model", "قيد التنفيذ")
         worker.execute {
             val probes = listOf(
@@ -342,69 +345,107 @@ class MainActivity : Activity() {
             )
             val results = JSONArray()
             var auth = authAtStart
-            for ((toolType, definition, promptText) in probes) {
-                try {
-                    val body = JSONObject()
-                        .put("model", model)
-                        .put("instructions", "This is an explicit capability test. Use the requested tool if available.")
-                        .put("input", JSONArray().put(JSONObject().put("role", "user").put("content", promptText)))
-                        .put("tools", JSONArray().put(definition))
-                        .put("tool_choice", "required")
-                        .put("stream", true)
-                        .put("store", false)
-                    var response = codexResponse(auth, body)
-                    if (response.first == 401) {
-                        auth = refreshSession()
-                        response = codexResponse(auth, body)
+            try {
+                for ((toolType, definition, promptText) in probes) {
+                    try {
+                        val body = JSONObject().put("model", model)
+                            .put("instructions", "This is an explicit capability test. Use the requested tool if available.")
+                            .put("input", JSONArray().put(JSONObject().put("role", "user").put("content", promptText)))
+                            .put("tools", JSONArray().put(definition)).put("tool_choice", "required")
+                            .put("stream", true).put("store", false)
+                        var response = codexResponse(auth, body, 45_000)
+                        if (response.first == 401) {
+                            auth = refreshSession()
+                            response = codexResponse(auth, body, 45_000)
+                        }
+                        val evidence = inspectCloudEvidence(response.second)
+                        val expected = if (toolType == "web_search") "web_search_call" else "code_interpreter_call"
+                        val invoked = response.first in 200..299 && evidence.first && expected in evidence.second
+                        val accepted = response.first in 200..299
+                        val state = when {
+                            invoked -> "متاحة واستُدعيت فعلياً • HTTP ${response.first}"
+                            accepted -> "نجحت الاستجابة دون دليل استدعاء مكتمل؛ لا تُفعّل • HTTP ${response.first}"
+                            response.first == 400 || response.first == 404 || response.first == 422 ->
+                                "لم يقبل النموذج/الواجهة تعريف الأداة • HTTP ${response.first}"
+                            else -> "فشل الاختبار • HTTP ${response.first}"
+                        }
+                        val item = JSONObject().put("tool_type", toolType).put("http_status", response.first)
+                            .put("accepted", accepted).put("invoked", invoked).put("completed", evidence.first)
+                            .put("output_types", JSONArray(evidence.second.sorted()))
+                            .put("event_types", JSONArray(evidence.third.sorted())).put("status", state)
+                            .put("model", model).put("checked_at", java.time.OffsetDateTime.now().toString())
+                            .put("response_excerpt", response.second.take(5000))
+                        results.put(item)
+                        recordTask("فحص سحابي: $toolType", state, item.toString())
+                    } catch (e: Exception) {
+                        val item = JSONObject().put("tool_type", toolType).put("accepted", false)
+                            .put("invoked", false).put("status", "انتهى الاختبار دون إثبات التنفيذ: ${safeError(e)}")
+                            .put("model", model).put("error", safeError(e))
+                            .put("checked_at", java.time.OffsetDateTime.now().toString())
+                        results.put(item)
+                        recordTask("فشل فحص سحابي: $toolType", safeError(e), item.toString())
                     }
-                    val raw = response.second
-                    val toolMarker = when (toolType) {
-                        "web_search" -> "web_search_call"
-                        "code_interpreter" -> "code_interpreter_call"
-                        else -> toolType
-                    }
-                    val invoked = raw.contains(toolMarker)
-                    val accepted = response.first in 200..299
-                    val state = when {
-                        invoked -> "متاحة ومستخدمة فعلياً • HTTP ${response.first}"
-                        accepted -> "قبلت الواجهة الطلب، لكن لم يظهر دليل صريح على تنفيذ الأداة • HTTP ${response.first}"
-                        else -> "لم تُقبل الأداة أو تعذر الوصول إليها • HTTP ${response.first}"
-                    }
-                    val item = JSONObject()
-                        .put("tool_type", toolType)
-                        .put("http_status", response.first)
-                        .put("accepted", accepted)
-                        .put("invoked", invoked)
-                        .put("status", state)
-                        .put("model", model)
-                        .put("checked_at", java.time.OffsetDateTime.now().toString())
-                        .put("response_excerpt", raw.take(8000))
-                    results.put(item)
-                    recordTask("فحص سحابي: $toolType", state, item.toString())
-                } catch (e: Exception) {
-                    val item = JSONObject()
-                        .put("tool_type", toolType)
-                        .put("accepted", false)
-                        .put("invoked", false)
-                        .put("status", "فشل الفحص: ${safeError(e)}")
-                        .put("model", model)
-                        .put("error", safeError(e))
-                    results.put(item)
-                    recordTask("فشل فحص سحابي: $toolType", safeError(e), item.toString())
                 }
-            }
-            val enabledCloud = JSONArray()
-            for (i in 0 until results.length()) {
-                val item = results.optJSONObject(i) ?: continue
-                if (item.optBoolean("invoked", false)) enabledCloud.put(item.optString("tool_type"))
-            }
-            uiPrefs.edit().putString("cloud_discovery", results.toString())
-                .putString("cloud_enabled_tools", enabledCloud.toString()).apply()
-            runOnUiThread {
-                status.text = "اكتمل فحص الأدوات السحابية: ${results.length()} نتائج. افتح مركز الأدوات لنسخ التقرير."
-                if (currentScreen == "tools") showScreen("tools", addToBackStack = false)
+                val extra = listOf(
+                    "file_search" to "يتطلب مخزن ملفات/متجهات مهيأ",
+                    "image_generation" to "لم يُختبر في هذه الجولة",
+                    "computer" to "يتطلب بيئة تحكم وموافقة منفصلة",
+                    "mcp" to "يتطلب خادم MCP واتصالاً مهيأ"
+                )
+                for ((name, reason) in extra) results.put(JSONObject().put("tool_type", name)
+                    .put("accepted", false).put("invoked", false).put("status", "غير مختبر — $reason")
+                    .put("model", model).put("checked_at", java.time.OffsetDateTime.now().toString()))
+                val enabledCloud = JSONArray()
+                for (i in 0 until results.length()) {
+                    val item = results.optJSONObject(i) ?: continue
+                    if (item.optBoolean("invoked", false)) enabledCloud.put(item.optString("tool_type"))
+                }
+                uiPrefs.edit().putString("cloud_discovery_$model", results.toString())
+                    .putString("cloud_enabled_tools_$model", enabledCloud.toString()).apply()
+                recordTask("اكتمل اكتشاف قدرات $model", "اكتملت الجولة: ${results.length()} بنود؛ المؤكد فعلياً ${enabledCloud.length()}")
+                runOnUiThread { status.text = "اكتمل فحص $model: ${enabledCloud.length()} أداة مثبتة فعلياً." }
+            } catch (e: Exception) {
+                recordTask("تعذر إكمال اكتشاف قدرات $model", safeError(e))
+                runOnUiThread { status.text = "تعذر إكمال الفحص: ${safeError(e)}" }
+            } finally {
+                cloudScanRunning = false
+                runOnUiThread { if (currentScreen == "tools") showScreen("tools", addToBackStack = false) }
             }
         }
+    }
+
+    private fun inspectCloudEvidence(raw: String): Triple<Boolean, Set<String>, Set<String>> {
+        val outputTypes = linkedSetOf<String>()
+        val eventTypes = linkedSetOf<String>()
+        var completed = false
+        val data = StringBuilder()
+        fun consume() {
+            if (data.isEmpty()) return
+            val payload = data.toString().trim()
+            data.setLength(0)
+            if (payload.isBlank() || payload == "[DONE]") return
+            val obj = try { JSONObject(payload) } catch (_: Exception) { return }
+            val type = obj.optString("type")
+            if (type.isNotBlank()) eventTypes.add(type)
+            if (type == "response.completed") {
+                completed = true
+                val output = obj.optJSONObject("response")?.optJSONArray("output") ?: JSONArray()
+                for (i in 0 until output.length()) {
+                    output.optJSONObject(i)?.optString("type")?.takeIf { it.isNotBlank() }?.let(outputTypes::add)
+                }
+            }
+        }
+        raw.lineSequence().forEach { line ->
+            when {
+                line.isBlank() -> consume()
+                line.startsWith("data:") -> {
+                    if (data.isNotEmpty()) data.append('\\n')
+                    data.append(line.removePrefix("data:").trimStart())
+                }
+            }
+        }
+        consume()
+        return Triple(completed, outputTypes, eventTypes)
     }
 
     private fun copyText(value: String, title: String) {
@@ -902,7 +943,7 @@ class MainActivity : Activity() {
                 val toolEnabled = !liteModels.contains(model)
                 if (toolEnabled) {
                     val requestTools = CodexToolRuntime.definitions()
-                    val enabledCloud = try { JSONArray(uiPrefs.getString("cloud_enabled_tools", "[]")) } catch (_: Exception) { JSONArray() }
+                    val enabledCloud = try { JSONArray(uiPrefs.getString("cloud_enabled_tools_$model", "[]")) } catch (_: Exception) { JSONArray() }
                     for (i in 0 until enabledCloud.length()) {
                         when (enabledCloud.optString(i)) {
                             "web_search" -> requestTools.put(JSONObject().put("type", "web_search"))
@@ -991,9 +1032,9 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun codexResponse(auth: Session, body: JSONObject): Pair<Int,String> {
+    private fun codexResponse(auth: Session, body: JSONObject, readTimeoutMs: Int = 180_000): Pair<Int,String> {
         val conn = (URL("$CODEX_BASE/responses").openConnection() as HttpsURLConnection).apply {
-            requestMethod = "POST"; connectTimeout = 25_000; readTimeout = 180_000; doOutput = true
+            requestMethod = "POST"; connectTimeout = 25_000; readTimeout = readTimeoutMs; doOutput = true
             setRequestProperty("Authorization", "Bearer ${auth.access}")
             setRequestProperty("chatgpt-account-id", auth.accountId)
             setRequestProperty("Content-Type", "application/json")
@@ -1001,12 +1042,15 @@ class MainActivity : Activity() {
             setRequestProperty("User-Agent", "openai-codex/0.144.1")
             if (liteModels.contains(body.optString("model"))) setRequestProperty("x-openai-internal-codex-responses-lite", "true")
         }
-        conn.outputStream.use { it.write(body.toString().toByteArray(StandardCharsets.UTF_8)) }
-        val code = conn.responseCode
-        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val result = stream?.bufferedReader()?.use { it.readText() } ?: ""
-        conn.disconnect()
-        return code to result
+        try {
+            conn.outputStream.use { it.write(body.toString().toByteArray(StandardCharsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val result = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            return code to result
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private data class ParsedTurn(val text: String, val calls: JSONArray)

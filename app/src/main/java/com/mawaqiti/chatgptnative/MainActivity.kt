@@ -69,6 +69,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        activeConversationId = uiPrefs.getString("active_conversation", "default") ?: "default"
         speechTts = TextToSpeech(this) { result -> if (result == TextToSpeech.SUCCESS) speechTts?.language = Locale.getDefault() }
         buildUi()
         session = store.read()
@@ -229,6 +230,82 @@ class MainActivity : Activity() {
         shell.addView(buildBottomNav())
     }
 
+    private fun toolsScreen(): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
+        box.addView(sectionTitle("أدوات الهاتف"))
+        box.addView(label("إجراءات محلية تعمل مباشرة على الجهاز. هذه ليست ادعاءً بأن نموذج Codex يملك أدوات تنفيذ برمجية.", 12f, C_MUTED))
+        box.addView(button("نسخ آخر رد", {
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("آخر رد", lastAnswer.ifBlank { chat.text.toString() }))
+            Toast.makeText(this, "تم النسخ", Toast.LENGTH_SHORT).show()
+        }))
+        box.addView(button("مشاركة آخر رد", {
+            val value = lastAnswer.ifBlank { chat.text.toString() }
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, value), "مشاركة الرد"))
+        }))
+        box.addView(button("فتح المتصفح", { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com"))) }))
+        return box
+    }
+
+    private fun filesScreen(): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
+        box.addView(sectionTitle("الملفات والمرفقات"))
+        box.addView(button("اختيار ملف نصي وإرفاقه بالمحادثة", { chooseTextFile() }, true))
+        val preview = label(if (attachedContext.isBlank()) "لم يتم اختيار ملف بعد." else attachedContext.take(1800), 12f, C_TEXT)
+        box.addView(preview)
+        box.addView(button("إزالة المرفق الحالي", { attachedContext = ""; preview.text = "تمت إزالة المرفق." }))
+        return box
+    }
+
+    private fun projectsScreen(): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
+        box.addView(sectionTitle("مشاريع GitHub"))
+        box.addView(label("استعراض المستودعات العامة وفروعها مباشرة من GitHub. المستودعات الخاصة تحتاج إلى مصادقة GitHub منفصلة لم نفعّلها بعد.", 12f, C_MUTED))
+        val owner = EditText(this).apply { hint = "اسم المستخدم أو المنظمة"; setSingleLine(true); setTextColor(C_TEXT); setHintTextColor(C_MUTED) }
+        val repo = EditText(this).apply { hint = "اسم المستودع"; setSingleLine(true); setTextColor(C_TEXT); setHintTextColor(C_MUTED) }
+        box.addView(owner)
+        box.addView(repo)
+        val result = label("أدخل مالك المستودع واسمه ثم اضغط استعراض.", 12f, C_TEXT)
+        box.addView(button("استعراض المستودع والفروع", {
+            val o = owner.text.toString().trim()
+            val r = repo.text.toString().trim()
+            if (!o.matches(Regex("[A-Za-z0-9_.-]+")) || !r.matches(Regex("[A-Za-z0-9_.-]+"))) {
+                result.text = "تحقق من اسم المالك والمستودع."
+            } else {
+                result.text = "جارٍ الاتصال بـ GitHub..."
+                worker.execute {
+                    try {
+                        val info = requestJson("https://api.github.com/repos/$o/$r", "GET", null, null,
+                            mapOf("Accept" to "application/vnd.github+json", "X-GitHub-Api-Version" to "2022-11-28"))
+                        val branchConn = (URL("https://api.github.com/repos/$o/$r/branches?per_page=100").openConnection() as HttpsURLConnection)
+                        branchConn.setRequestProperty("Accept", "application/vnd.github+json")
+                        branchConn.setRequestProperty("User-Agent", "ChatGPTNativeAndroid")
+                        val branchCode = branchConn.responseCode
+                        val branchText = (if (branchCode in 200..299) branchConn.inputStream else branchConn.errorStream)?.bufferedReader()?.use { it.readText() } ?: "[]"
+                        branchConn.disconnect()
+                        if (branchCode !in 200..299) throw Exception("GitHub branches HTTP $branchCode")
+                        val branchesJson = JSONArray(branchText)
+                        val names = (0 until branchesJson.length()).mapNotNull { branchesJson.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() } }
+                        val summary = buildString {
+                            append(info.optString("full_name"))
+                            append("\n").append(info.optString("description", "لا يوجد وصف"))
+                            append("\nالفرع الافتراضي: ").append(info.optString("default_branch"))
+                            append("\nالفروع: ").append(names.joinToString(", ").ifBlank { "لا توجد فروع ظاهرة" })
+                            append("\n").append(info.optString("html_url"))
+                        }
+                        runOnUiThread { result.text = summary }
+                    } catch (e: Exception) {
+                        runOnUiThread { result.text = "تعذر استعراض المستودع: \${safeError(e)}" }
+                    }
+                }
+            }
+        }, true))
+        val scroll = ScrollView(this)
+        scroll.addView(result)
+        box.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        return box
+    }
+
     private fun infoScreen(title: String, description: String): View {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(18), dp(20), dp(18)) }
         box.addView(sectionTitle(title))
@@ -349,7 +426,7 @@ class MainActivity : Activity() {
             val id = ids.optString(i)
             val title = uiPrefs.getString("thread_title_$id", "محادثة")
             val preview = uiPrefs.getString("thread_$id", "") ?: ""
-            list.addView(button("$title\n\${preview.take(90)}", {
+            list.addView(button("$title\n${preview.take(90)}", {
                 saveChat()
                 activeConversationId = id
                 chat.text = uiPrefs.getString("thread_$id", "محادثة فارغة")

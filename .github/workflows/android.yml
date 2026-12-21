@@ -3,6 +3,7 @@ on:
   push:
     branches: [android-chatgpt-oauth-native, feature/modern-arabic-ui]
   workflow_dispatch:
+  # Validate the feature branch against the native Android base.
   pull_request:
     branches: [main, android-chatgpt-oauth-native]
 permissions:

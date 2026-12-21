@@ -54,8 +54,8 @@ internal object TermuxAgentPolicy {
             Regex("""(^|[^a-z0-9_])(su|sudo|doas|reboot|shutdown|poweroff)([;&|\s]|$)"""),
             Regex("""chmod\s+(-r\s+)?777|chown\s+-r"""),
             Regex("""(^|[^a-z0-9_])(curl|wget|nc|netcat|scp|sftp|ssh|ftp)([;&|\s]|$)"""),
-            Regex("""(^|[;&|\s])git\s+push([;&|\s]|$)"""),
-            Regex("""(^|[;&|\s])gh\s+(release|repo\s+create|gist\s+create)([;&|\s]|$)"""),
+            Regex("""(^|[^a-z0-9_])git\s+push([;&|\s]|$)"""),
+            Regex("""(^|[^a-z0-9_])gh\s+(release|repo\s+create|gist\s+create)([;&|\s]|$)"""),
             Regex("""(https?://|/\.ssh/|/\.gnupg/|\.env|id_rsa|id_ed25519|credentials|password|secret|token)"""),
             Regex("""(>\s*/data/data/|>\s*/system/|>\s*/vendor/)""")
         )

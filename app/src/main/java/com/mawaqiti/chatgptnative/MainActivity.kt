@@ -301,7 +301,7 @@ class MainActivity : Activity() {
                 val apps = result.optJSONArray("apps") ?: JSONArray()
                 val lines = (0 until apps.length()).mapNotNull { i -> apps.optJSONObject(i)?.let { it.optString("label") + "  •  " + it.optString("package_name") } }
                 android.app.AlertDialog.Builder(this).setTitle("التطبيقات المتاحة (${apps.length()})")
-                    .setMessage(lines.joinToString("\\n").ifBlank { "لم يتم العثور على تطبيقات." }).setPositiveButton("إغلاق", null).show()
+                    .setMessage(lines.joinToString("\n").ifBlank { "لم يتم العثور على تطبيقات." }).setPositiveButton("إغلاق", null).show()
             } catch (e: Exception) { Toast.makeText(this, safeError(e), Toast.LENGTH_LONG).show() }
         }))
         box.addView(button("نسخ آخر رد", {
@@ -893,7 +893,7 @@ class MainActivity : Activity() {
         val dataLines = mutableListOf<String>()
         fun consumeEvent() {
             if (dataLines.isEmpty()) return
-            val data = dataLines.joinToString("\\n").trim()
+            val data = dataLines.joinToString("\n").trim()
             dataLines.clear()
             if (data.isBlank() || data == "[DONE]") return
             val obj = try { JSONObject(data) } catch (_: Exception) { return }

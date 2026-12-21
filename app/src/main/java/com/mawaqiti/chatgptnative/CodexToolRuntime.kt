@@ -50,7 +50,7 @@ internal object CodexToolRuntime {
                 val value = args.optString("url").trim()
                 val uri = Uri.parse(value)
                 if (uri.scheme != "https" || uri.host.isNullOrBlank()) return error("Only valid HTTPS URLs are allowed.")
-                if (!approve("السماح بفتح هذا الرابط في المتصفح؟\\n$value")) return error("User declined the action.")
+                if (!approve("السماح بفتح هذا الرابط في المتصفح؟\n$value")) return error("User declined the action.")
                 activity.startActivity(Intent(Intent.ACTION_VIEW, uri))
                 JSONObject().put("opened", true).put("url", value).toString()
             }
@@ -58,7 +58,7 @@ internal object CodexToolRuntime {
                 val pkg = args.optString("package_name").trim()
                 if (!pkg.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))) return error("Invalid package name.")
                 val launch = activity.packageManager.getLaunchIntentForPackage(pkg) ?: return error("No launchable app found for this package.")
-                if (!approve("السماح بفتح التطبيق؟\\n$pkg")) return error("User declined the action.")
+                if (!approve("السماح بفتح التطبيق؟\n$pkg")) return error("User declined the action.")
                 activity.startActivity(launch)
                 JSONObject().put("opened", true).put("package_name", pkg).toString()
             }

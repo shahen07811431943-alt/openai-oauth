@@ -31,6 +31,7 @@ class SmokeTest {
     }
     @Test fun destructiveAndOutboundCommandsRequireApproval() {
         assertEquals(true, TermuxAgentPolicy.requiresApproval("rm -rf project"))
+        assertEquals(true, TermuxAgentPolicy.requiresApproval("bash -c '$(rm -rf project)'"))
         assertEquals(true, TermuxAgentPolicy.requiresApproval("git push origin main"))
         assertEquals(true, TermuxAgentPolicy.requiresApproval("curl https://example.com"))
         assertEquals(false, TermuxAgentPolicy.requiresApproval("python --version"))

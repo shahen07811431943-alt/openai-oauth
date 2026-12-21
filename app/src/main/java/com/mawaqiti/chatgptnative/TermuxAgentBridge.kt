@@ -66,8 +66,10 @@ internal object TermuxAgentBridge {
             val stdout = result.optString("stdout")
             val stderr = result.optString("stderr")
             return JSONObject()
-                .put("ok", result.optInt("exitCode", 1) == 0)
+                .put("ok", result.optInt("exitCode", 1) == 0 && result.optInt("errorCode", 0) == 0)
                 .put("exit_code", result.optInt("exitCode", 1))
+                .put("termux_error_code", result.optInt("errorCode", 0))
+                .put("termux_error_message", result.optString("errorMessage"))
                 .put("stdout", stdout.take(MAX_OUTPUT))
                 .put("stderr", stderr.take(MAX_OUTPUT))
                 .put("stdout_truncated", stdout.length > MAX_OUTPUT)
@@ -92,7 +94,8 @@ class TermuxAgentResultReceiver : BroadcastReceiver() {
             .put("stdout", bundle?.getString("stdout") ?: "")
             .put("stderr", bundle?.getString("stderr") ?: "")
             .put("exitCode", bundle?.getInt("exitCode", 1) ?: 1)
-            .put("error", bundle?.getString("errmsg") ?: "")
+            .put("errorCode", bundle?.getInt("err", -1) ?: -1)
+            .put("errorMessage", bundle?.getString("errmsg") ?: if (bundle == null) "Termux result bundle missing" else "")
         TermuxAgentBridge.deliver(intent.action, result)
     }
 }

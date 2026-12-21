@@ -100,6 +100,9 @@ android {
             java.srcDir("../../../app/src/main/java")
             res.srcDir("../../../app/src/main/res")
         }
+        test {
+            java.srcDir("../../../app/src/test/java")
+        }
     }
 
     externalNativeBuild {

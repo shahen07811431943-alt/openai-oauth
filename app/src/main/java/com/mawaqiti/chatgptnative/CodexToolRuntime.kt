@@ -17,6 +17,13 @@ internal object CodexToolRuntime {
         put(fn("open_url", "Open an HTTPS URL after user confirmation.", obj("url" to str("HTTPS URL"), req = listOf("url"))))
         put(fn("open_app", "Open an installed app after user confirmation.", obj("package_name" to str("Package name"), req = listOf("package_name"))))
         put(fn("termux_get_environment", "Inspect Termux OS, architecture, paths, shell and installed developer tools.", empty()))
+        put(fn("termux_self_test", "Run a real end-to-end diagnostic through the embedded Termux service and verify stdout, exit code, shell and storage access.", empty()))
+        put(fn("termux_workspace_summary", "Summarize workspace folders, disk space, Git repositories and installed developer toolchain.", empty()))
+        put(fn("termux_list_jobs", "List persistent background jobs, their state, exit codes and latest log lines, including after app restart.", empty()))
+        put(fn("termux_list_workspaces", "List project workspaces previously remembered by the agent.", empty()))
+        put(fn("termux_remember_workspace", "Persist a project path, label and non-secret notes for future sessions.", obj("path" to str("Project directory"), "label" to str("Project name"), "notes" to str("Non-secret project notes"), req = listOf("path", "label"))))
+        put(fn("termux_write_file", "Create or atomically replace a UTF-8 text file inside the approved workspace.", obj("path" to str("Destination file path"), "content" to str("Complete UTF-8 file contents"), req = listOf("path", "content"))))
+        put(fn("termux_delete_path", "Delete a file or directory inside the approved workspace after explicit confirmation. Workspace roots cannot be deleted.", obj("path" to str("File or directory to delete"), req = listOf("path"))))
         put(fn("termux_run_command", "Run shell commands, scripts, package operations, builds and tests in integrated Termux as the normal app user. Destructive, privilege-escalating, credential-access and outbound-transfer commands require confirmation.", obj(
             "command" to str("Shell command or script"),
             "cwd" to str("Optional working directory"),
@@ -69,22 +76,39 @@ internal object CodexToolRuntime {
                 activity.startActivity(launch); JSONObject().put("opened", true).put("package_name", pkg).toString()
             }
             "termux_get_environment" -> runTermux(activity,
-                "printf 'HOME=%s\\nPREFIX=%s\\nPATH=%s\\n' \$HOME \$PREFIX \$PATH; uname -a; termux-info 2>&1 | head -n 100; for x in bash apt pkg python python3 git node npm clang make cmake ruby perl; do command -v \$x 2>/dev/null || true; done",
+                "printf 'HOME=%s\\nPREFIX=%s\\nPATH=%s\\n' \$HOME \$PREFIX \$PATH; uname -a; termux-info 2>&1 | head -n 100; for x in bash apt pkg python python3 git node npm clang make cmake ruby perl java javac gradle adb gh jq curl wget; do command -v \$x 2>/dev/null || true; done",
                 null, 90, "فحص بيئة Termux")
+            "termux_self_test" -> runTermux(activity,
+                "set -eu; printf 'CHATGPT_TERMUX_BRIDGE_OK\\n'; printf 'HOME=%s\\n' \$HOME; printf 'PREFIX=%s\\n' \$PREFIX; printf 'PWD=%s\\n' \$(pwd -P); printf 'UID='; id; printf 'BASH='; bash --version | head -n 1; printf 'STORAGE='; if [ -d /storage/emulated/0 ]; then echo available; else echo unavailable; fi; printf 'EXIT_CHECK=PASS\\n'",
+                null, 30, "اختبار اتصال Termux الحقيقي")
+            "termux_workspace_summary" -> runTermux(activity,
+                "printf '%s\\n' '--- OS ---'; uname -a; printf '%s\\n' '--- STORAGE ---'; df -h \$HOME /storage/emulated/0 2>&1 | head -n 10; printf '%s\\n' '--- HOME DIRECTORIES ---'; find \$HOME -mindepth 1 -maxdepth 1 -type d -print 2>/dev/null | head -n 80; printf '%s\\n' '--- GIT REPOSITORIES ---'; find \$HOME -mindepth 2 -maxdepth 5 -type d -name .git -print 2>/dev/null | head -n 80; printf '%s\\n' '--- TOOLCHAIN ---'; for x in bash pkg apt python python3 git node npm clang make cmake ruby perl java javac gradle adb gh; do command -v \$x 2>/dev/null || true; done",
+                null, 90, "ملخص مساحة العمل")
+            "termux_list_jobs" -> runTermux(activity, listJobsCommand(), null, 35, "قائمة عمليات الوكيل")
+            "termux_list_workspaces" -> runTermux(activity,
+                "d=" + quote(TERMUX_HOME + "/.chatgpt-agent/workspaces") + "; if [ -d \$d ]; then for f in \$d/*.json; do [ -f \"\$f\" ] || continue; cat \"\$f\"; printf '\\n'; done; else echo 'NO_WORKSPACES'; fi",
+                null, 30, "قائمة المشاريع المحفوظة")
+            "termux_remember_workspace" -> rememberWorkspace(activity, args)
+            "termux_write_file" -> writeFile(activity, args, approve)
+            "termux_delete_path" -> deletePath(activity, args, approve)
             "termux_run_command" -> {
                 val command = args.optString("command").trim()
-                val cwd = args.optString("cwd").trim().takeIf { it.isNotBlank() }
+                val cwdRaw = args.optString("cwd").trim().takeIf { it.isNotBlank() }
+                val cwd = if (cwdRaw == null) null else TermuxAgentPolicy.normalizeWorkspacePath(cwdRaw)
+                    ?: return error("Working directory is outside the approved workspace or contains an unsafe path.")
                 val timeout = args.optInt("timeout_seconds", 90).coerceIn(1, 180)
-                if (risky(command) && !approve("الأمر قد يكون مدمراً أو يصل إلى بيانات حساسة أو ينقل بيانات إلى الخارج. هل تسمح؟\\n\\n${command.take(1600)}")) {
+                if (command.isBlank() || command.length > 20_000) return error("Command must contain 1–20000 characters.")
+                if (TermuxAgentPolicy.requiresApproval(command) && !approve("الأمر قد يحذف بيانات أو يرفع الصلاحيات أو ينقل بيانات إلى الخارج. هل تسمح؟\\n\\n${command.take(1600)}")) {
                     error("User declined the command.")
-                } else runTermux(activity, command, cwd, timeout, "تنفيذ أمر Termux")
+                } else runTermux(activity, workspaceCommand(command, cwd), null, timeout, "تنفيذ أمر Termux")
             }
             "termux_start_job" -> {
                 val command = args.optString("command").trim()
-                val cwd = normalizeWorkdir(args.optString("cwd").trim().takeIf { it.isNotBlank() })
-                if (command.isBlank()) return error("Command is required.")
-                if (!workspacePath(cwd)) return error("Working directory must be inside Termux home or shared storage.")
-                if (risky(command) && !approve("This long-running command may be destructive, access sensitive data or transfer data outside. Allow it?\n\n" + command.take(1600))) {
+                val cwdRaw = args.optString("cwd").trim().takeIf { it.isNotBlank() }
+                val cwd = if (cwdRaw == null) TERMUX_HOME else TermuxAgentPolicy.normalizeWorkspacePath(cwdRaw)
+                    ?: return error("Working directory is outside the approved workspace or contains an unsafe path.")
+                if (command.isBlank() || command.length > 20_000) return error("Command must contain 1–20000 characters.")
+                if (TermuxAgentPolicy.requiresApproval(command) && !approve("This command may delete data, escalate privileges or transfer data outside. Allow it?\\n\\n" + command.take(1600))) {
                     error("User declined the command.")
                 } else startJob(activity, command, cwd)
             }
@@ -93,26 +117,27 @@ internal object CodexToolRuntime {
                 val dir = JOBS_HOME + "/" + id
                 val waitSeconds = args.optInt("wait_seconds", 3).coerceIn(1, 10)
                 val command = "sleep " + waitSeconds + "; if [ -f " + quote(dir + "/exit_code") + " ]; then printf 'STATE=completed\\nEXIT_CODE='; cat " + quote(dir + "/exit_code") +
-                    "; elif [ -f " + quote(dir + "/pid") + " ] && kill -0 \$(cat " + quote(dir + "/pid") + ") 2>/dev/null; then printf 'STATE=running\\n'; else printf 'STATE=unknown\\n'; fi; printf '\\n--- LATEST OUTPUT ---\\n'; tail -n 100 " + quote(dir + "/output.log") + " 2>/dev/null || true"
+                    "; elif [ -f " + quote(dir + "/pid") + " ] && kill -0 \$(cat " + quote(dir + "/pid") + ") 2>/dev/null; then printf 'STATE=running\\n'; else printf 'STATE=unknown\\n'; fi; printf '\\n--- LATEST OUTPUT ---\\n'; tail -n 120 " + quote(dir + "/output.log") + " 2>/dev/null || true"
                 runTermux(activity, command, null, 25, "متابعة عملية Termux")
             }
             "termux_stop_job" -> {
                 val id = validJobId(args.optString("job_id")) ?: return error("Invalid job_id.")
                 if (!approve("هل توافق على إرسال إشارة إيقاف لعملية Termux رقم " + id + "؟")) return error("User declined stopping the job.")
                 val dir = JOBS_HOME + "/" + id
-                val command = "if [ -f " + quote(dir + "/pid") + " ]; then p=\$(cat " + quote(dir + "/pid") + "); kill -TERM \$p 2>/dev/null && echo STOP_SIGNAL_SENT || echo PROCESS_NOT_RUNNING; else echo JOB_NOT_FOUND; fi"
+                val command = "if [ -f " + quote(dir + "/pid") + " ]; then p=\$(cat " + quote(dir + "/pid") + "); pkill -TERM -P \$p 2>/dev/null || true; kill -TERM \$p 2>/dev/null && echo STOP_SIGNAL_SENT || echo PROCESS_NOT_RUNNING; else echo JOB_NOT_FOUND; fi"
                 runTermux(activity, command, null, 20, "إيقاف عملية Termux")
             }
             "termux_list_directory" -> {
-                val path = normalizeWorkdir(args.optString("path").trim().ifBlank { TERMUX_HOME })
-                if (!workspacePath(path)) return error("المسار خارج Termux home أو shared storage.")
-                runTermux(activity, "ls -la -- ${quote(path)}", null, 30, "عرض مجلد Termux")
+                val pathValue = args.optString("path").trim().ifBlank { TERMUX_HOME }
+                val path = TermuxAgentPolicy.normalizeWorkspacePath(pathValue)
+                    ?: return error("المسار خارج مساحة العمل المسموحة أو يحتوي على ..")
+                runTermux(activity, guardedExistingPath(path, "ls -la -- \$TARGET"), null, 30, "عرض مجلد Termux")
             }
             "termux_read_file" -> {
-                val path = normalizeWorkdir(args.optString("path").trim())
-                if (!workspacePath(path)) return error("قراءة الملفات متاحة داخل Termux home أو shared storage فقط.")
-                if (sensitive(path) && !approve("الملف قد يحتوي مفاتيح أو بيانات دخول. هل تسمح بقراءته؟\\n$path")) error("User declined sensitive file access.")
-                else runTermux(activity, "cat -- ${quote(path)}", null, 45, "قراءة ملف Termux")
+                val path = TermuxAgentPolicy.normalizeWorkspacePath(args.optString("path").trim())
+                    ?: return error("قراءة الملفات متاحة داخل Termux home أو shared storage فقط.")
+                if (TermuxAgentPolicy.isSensitivePath(path) && !approve("الملف قد يحتوي مفاتيح أو بيانات دخول. هل تسمح بقراءته؟\\n$path")) error("User declined sensitive file access.")
+                else runTermux(activity, guardedExistingPath(path, "cat -- \$TARGET"), null, 45, "قراءة ملف Termux")
             }
             "termux_installed_packages" -> runTermux(activity, "dpkg-query -W 2>/dev/null | head -n 300", null, 45, "قائمة حزم Termux")
             "termux_search_packages" -> {
@@ -128,49 +153,107 @@ internal object CodexToolRuntime {
     private fun startJob(a: Activity, command: String, cwd: String): String {
         val id = UUID.randomUUID().toString().replace("-", "")
         val dir = JOBS_HOME + "/" + id
-        val runner = "cd \"\$1\" || { printf '125\\n' > \"\$2/exit_code\"; exit 0; }; ( eval \"\$3\" ); rc=\$?; printf '%s\\n' \"\$rc\" > \"\$2/exit_code\""
+        val runner = "cd -- \"\$1\" || { printf '125\\n' > \"\$2/exit_code\"; exit 0; }; TARGET=\$(pwd -P); " +
+            workspaceCase() + "; ( eval \"\$3\" ); rc=\$?; printf '%s\\n' \"\$rc\" > \"\$2/exit_code\""
         val launch = "mkdir -p " + quote(dir) + " && { nohup bash -c " + quote(runner) + " _ " + quote(cwd) + " " + quote(dir) + " " + quote(command) +
             " > " + quote(dir + "/output.log") + " 2>&1 < /dev/null & p=\$!; printf '%s\\n' \"\$p\" > " + quote(dir + "/pid") + "; printf '%s' \"\$p\"; }"
         val result = TermuxAgentBridge.run(a, launch, null, 25)
         if (!result.optBoolean("ok")) return result.put("job_id", id).toString()
         return JSONObject().put("ok", true).put("job_id", id).put("pid", result.optString("stdout").trim())
             .put("state", "running").put("working_directory", cwd)
-            .put("message", "Started in background. Poll termux_get_job_status until completed.").toString()
-    }
-
-    private fun normalizeWorkdir(path: String?): String {
-        val p = path?.trim().orEmpty()
-        if (p.isBlank()) return TERMUX_HOME
-        val token = "$" + "HOME"
-        return if (p == token || p.startsWith(token + "/")) p.replaceFirst(token, TERMUX_HOME) else p
+            .put("message", "Started in background. Poll termux_get_job_status until completed; use termux_list_jobs to recover jobs later.").toString()
     }
 
     private fun validJobId(value: String): String? =
-        value.trim().takeIf { it.matches(Regex("[a-fA-F0-9]{32}")) }
+        value.trim().takeIf { TermuxAgentPolicy.isValidJobId(it) }
 
     private fun runTermux(a: Activity, command: String, cwd: String?, timeout: Int, label: String): String {
-        val r = TermuxAgentBridge.run(a, command, cwd, timeout); r.put("command_label", label); return r.toString()
+        val r = TermuxAgentBridge.run(a, command, cwd, timeout)
+        r.put("command_label", label)
+        return r.toString()
     }
-    private const val TERMUX_HOME = "/data/data/com.termux/files/home"
-    private const val JOBS_HOME = TERMUX_HOME + "/.chatgpt-agent/jobs"
 
-    private fun workspacePath(path: String): Boolean {
-        val p = path.trim()
-        return p == TERMUX_HOME || p.startsWith(TERMUX_HOME + "/") ||
-            p == "/storage/emulated/0" || p.startsWith("/storage/emulated/0/") || p == "/sdcard" || p.startsWith("/sdcard/")
+    private const val TERMUX_HOME = TermuxAgentPolicy.HOME
+    private const val JOBS_HOME = TERMUX_HOME + "/.chatgpt-agent/jobs"
+    private const val WORKSPACES_HOME = TERMUX_HOME + "/.chatgpt-agent/workspaces"
+
+    /** Canonical physical-path check prevents ../ and symlink escapes from the shared workspace. */
+    private fun workspaceCase(target: String = "\$TARGET"): String =
+        "home_real=\$(realpath -m -- \"\$HOME\"); shared_real=\$(realpath -m -- " + quote(TermuxAgentPolicy.SHARED) + "); " +
+            "case \"$target\" in " +
+            quote(TERMUX_HOME) + "|" + quote(TERMUX_HOME + "/") + "*|\"\$home_real\"|\"\$home_real\"/*|" +
+            quote(TermuxAgentPolicy.SHARED) + "|" + quote(TermuxAgentPolicy.SHARED + "/") + "*|\"\$shared_real\"|\"\$shared_real\"/*|/sdcard|/sdcard/*) " +
+            ";; *) echo 'PATH_OUTSIDE_WORKSPACE'; exit 126 ;; esac"
+
+    private fun guardedExistingPath(path: String, action: String): String =
+        "TARGET=\$(realpath -e -- " + quote(path) + ") || exit 2; " +
+            workspaceCase() + "; " + action
+
+    private fun workspaceCommand(command: String, cwd: String?): String {
+        if (cwd == null) return command
+        return "cd -- " + quote(cwd) + " || exit 125; TARGET=\$(pwd -P); " +
+            workspaceCase() + "; eval " + quote(command)
     }
-    private fun sensitive(path: String) = listOf(".ssh", ".gnupg", ".termux", ".env", "credential", "secret", "token", "keystore", "password", "id_rsa", "id_ed25519").any { path.lowercase().contains(it) }
-    private fun risky(command: String): Boolean {
-        val c = command.lowercase()
-        return listOf(
-            Regex("""(^|[;&|\s])(rm|rmdir|shred|wipefs|mkfs|fdisk|parted|dd)([;&|\s]|$)"""),
-            Regex("""(^|[;&|\s])(su|sudo|reboot|shutdown|poweroff)([;&|\s]|$)"""),
-            Regex("""chmod\s+(-r\s+)?777|chown\s+-r"""),
-            Regex("""(curl|wget|nc|netcat|scp|sftp|ssh)\s"""),
-            Regex("""(/\.ssh/|/\.gnupg/|\.env|id_rsa|id_ed25519|credentials|password|secret|token)"""),
-            Regex("""(>\s*/data/data/|>\s*/system/|>\s*/vendor/)""")
-        ).any { it.containsMatchIn(c) }
+
+    private fun listJobsCommand(): String {
+        val d = quote(JOBS_HOME)
+        return "d=" + d + "; [ -d \$d ] || { echo 'NO_JOBS'; exit 0; }; " +
+            "for f in \$d/*/pid; do [ -f \"\$f\" ] || continue; dir=\$(dirname -- \"\$f\"); id=\$(basename -- \"\$dir\"); " +
+            "printf 'JOB_ID=%s ' \"\$id\"; p=\$(cat \"\$f\" 2>/dev/null || true); " +
+            "if [ -f \"\$dir/exit_code\" ]; then printf 'STATE=completed EXIT_CODE='; cat \"\$dir/exit_code\"; " +
+            "elif kill -0 \"\$p\" 2>/dev/null; then printf 'STATE=running\\n'; else printf 'STATE=unknown\\n'; fi; " +
+            "tail -n 4 \"\$dir/output.log\" 2>/dev/null | sed 's/^/LOG: /'; done"
     }
-    private fun quote(s: String) = "'" + s.replace("'", "'\\''") + "'"
+
+    private fun rememberWorkspace(a: Activity, args: JSONObject): String {
+        val path = TermuxAgentPolicy.normalizeWorkspacePath(args.optString("path"))
+            ?: return error("مسار المشروع خارج مساحة العمل المسموحة أو غير صالح.")
+        val label = args.optString("label").trim().take(100)
+        val notes = args.optString("notes").trim().take(2000)
+        if (label.isBlank()) return error("Project label is required.")
+        val record = JSONObject().put("path", path).put("label", label).put("notes", notes)
+            .put("updated_at", java.time.OffsetDateTime.now().toString())
+        val encoded = android.util.Base64.encodeToString(record.toString().toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(path.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val file = WORKSPACES_HOME + "/" + hash + ".json"
+        val command = "mkdir -p " + quote(WORKSPACES_HOME) + " && printf '%s' " + quote(encoded) +
+            " | base64 -d > " + quote(file) + " && echo WORKSPACE_SAVED"
+        return runTermux(a, command, null, 25, "حفظ ذاكرة المشروع")
+    }
+
+    private fun writeFile(a: Activity, args: JSONObject, approve: (String) -> Boolean): String {
+        val path = TermuxAgentPolicy.normalizeWorkspacePath(args.optString("path"))
+            ?: return error("مسار الملف خارج مساحة العمل المسموحة أو غير صالح.")
+        if (TermuxAgentPolicy.isWorkspaceRoot(path)) return error("لا يمكن استبدال جذر مساحة العمل بملف.")
+        val content = args.optString("content")
+        if (content.length > 120_000) return error("حجم الملف يتجاوز 120000 حرف.")
+        if (TermuxAgentPolicy.isSensitivePath(path) &&
+            !approve("الملف يبدو حساساً وقد يحتوي بيانات دخول. هل تسمح بكتابته؟\\n$path")) {
+            return error("User declined sensitive file write.")
+        }
+        val parent = path.substringBeforeLast('/', "")
+        val name = path.substringAfterLast('/')
+        val parentPath = TermuxAgentPolicy.normalizeWorkspacePath(parent) ?: return error("Invalid parent directory.")
+        val encoded = android.util.Base64.encodeToString(content.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val tempName = "." + name + ".chatgpt-" + UUID.randomUUID().toString().replace("-", "") + ".tmp"
+        val command = "mkdir -p -- " + quote(parentPath) + " || exit 2; p=\$(realpath -m -- " + quote(parentPath) +
+            ") || exit 2; " + workspaceCase("\$p") + "; tmp=\$p/" + quote(tempName) +
+            "; dest=\$p/" + quote(name) + "; printf '%s' " + quote(encoded) +
+            " | base64 -d > \"\$tmp\" && mv -f -- \"\$tmp\" \"\$dest\" && echo FILE_WRITTEN"
+        return runTermux(a, command, null, 40, "كتابة ملف Termux")
+    }
+
+    private fun deletePath(a: Activity, args: JSONObject, approve: (String) -> Boolean): String {
+        val path = TermuxAgentPolicy.normalizeWorkspacePath(args.optString("path"))
+            ?: return error("المسار خارج مساحة العمل المسموحة أو غير صالح.")
+        if (TermuxAgentPolicy.isWorkspaceRoot(path)) return error("حذف جذر مساحة العمل ممنوع.")
+        if (!approve("سيتم حذف هذا المسار نهائياً من مساحة العمل. هل توافق؟\\n$path")) return error("User declined deletion.")
+        val command = "TARGET=\$(realpath -e -- " + quote(path) + ") || exit 2; " + workspaceCase() +
+            "; rm -rf -- \$TARGET && echo PATH_DELETED"
+        return runTermux(a, command, null, 45, "حذف ملف أو مجلد")
+    }
+
+    private fun quote(s: String) = TermuxAgentPolicy.shellQuote(s)
     private fun error(message: String) = JSONObject().put("ok", false).put("error", message).toString()
 }

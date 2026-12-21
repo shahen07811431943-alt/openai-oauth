@@ -117,7 +117,10 @@ class MainActivity : Activity() {
         val frame = FrameLayout(this).apply { setBackgroundColor(C_BG) }
         ViewCompat.setOnApplyWindowInsetsListener(frame) { view, insets ->
             val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            view.setPadding(0, systemBars.top, 0, systemBars.bottom)
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            // Move the entire app content above the keyboard without double-counting
+            // the navigation bar. When the IME closes, the system-bar inset is restored.
+            view.setPadding(0, systemBars.top, 0, maxOf(systemBars.bottom, ime.bottom))
             insets
         }
         shell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(C_BG) }
@@ -131,7 +134,6 @@ class MainActivity : Activity() {
         titleBox.addView(label("مساعد ChatGPT", 18f, C_TEXT, true))
         titleBox.addView(label("مساحة عملك الذكية", 11f, C_MUTED))
         toolbar.addView(titleBox, LinearLayout.LayoutParams(0, -2, 1f))
-        toolbar.addView(button("⚙", { showScreen("settings") }))
         shell.addView(toolbar)
         status = label("جارٍ التهيئة...", 12f, Color.rgb(147, 197, 253)).apply {
             setPadding(dp(16), dp(7), dp(16), dp(7)); background = rounded(C_PANEL, 12)
@@ -139,7 +141,6 @@ class MainActivity : Activity() {
         shell.addView(status, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), 0, dp(12), dp(8)) })
         screenHost = FrameLayout(this)
         shell.addView(screenHost, LinearLayout.LayoutParams(-1, 0, 1f))
-        shell.addView(buildBottomNav())
         frame.addView(shell, FrameLayout.LayoutParams(-1, -1))
         drawer = buildDrawer()
         drawer.visibility = View.GONE
@@ -214,27 +215,6 @@ class MainActivity : Activity() {
         return page
     }
 
-    private fun buildBottomNav(): LinearLayout {
-        val nav = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
-            setPadding(dp(4), dp(1), dp(4), dp(1))
-            minimumHeight = dp(38)
-            setBackgroundColor(C_PANEL)
-        }
-        listOf("chat" to "محادثة", "tasks" to "مهام", "projects" to "مشاريع", "tools" to "أدوات", "settings" to "ضبط").forEach { (key, title) ->
-            val b = TextView(this).apply {
-                text = title; textSize = 11f; gravity = Gravity.CENTER
-                setTextColor(if (currentScreen == key) Color.rgb(116, 174, 255) else C_MUTED)
-                setPadding(dp(3), dp(3), dp(3), dp(3))
-                includeFontPadding = false
-                minHeight = dp(34)
-                setOnClickListener { showScreen(key) }
-            }
-            nav.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
-        }
-        return nav
-    }
-
     private fun buildDrawer(): LinearLayout {
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(28), dp(14), dp(18))
@@ -297,8 +277,6 @@ class MainActivity : Activity() {
             else -> filesScreen()
         }
         screenHost.addView(view, FrameLayout.LayoutParams(-1, -1))
-        shell.removeViewAt(shell.childCount - 1)
-        shell.addView(buildBottomNav())
     }
 
     private fun toolsScreen(): View {

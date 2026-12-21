@@ -23,7 +23,7 @@ internal object CodexToolRuntime {
             "timeout_seconds" to JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 180),
             req = listOf("command"))))
         put(fn("termux_start_job", "Start a long-running Termux command without blocking chat. Poll termux_get_job_status until completed and inspect exit_code and output.", obj("command" to str("Shell command or script"), "cwd" to str("Optional working directory"), req = listOf("command"))))
-        put(fn("termux_get_job_status", "Check whether a Termux job is running or completed and retrieve its exit code and latest output. Poll while state is running; success requires exit_code zero.", obj("job_id" to str("Job ID returned by termux_start_job"), req = listOf("job_id"))))
+        put(fn("termux_get_job_status", "Check whether a Termux job is running or completed and retrieve its exit code and latest output. Poll while state is running; success requires exit_code zero.", obj("job_id" to str("Job ID returned by termux_start_job"), "wait_seconds" to JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 10), req = listOf("job_id"))))
         put(fn("termux_stop_job", "Stop a running Termux job after explicit user confirmation.", obj("job_id" to str("Job ID returned by termux_start_job"), req = listOf("job_id"))))
         put(fn("termux_list_directory", "List files in Termux home or shared storage.", obj("path" to str("Directory path; defaults to Termux home"))))
         put(fn("termux_read_file", "Read UTF-8 text files in Termux home or shared storage; credential-like files require confirmation.", obj("path" to str("File path"), req = listOf("path"))))
@@ -91,7 +91,8 @@ internal object CodexToolRuntime {
             "termux_get_job_status" -> {
                 val id = validJobId(args.optString("job_id")) ?: return error("Invalid job_id.")
                 val dir = JOBS_HOME + "/" + id
-                val command = "if [ -f " + quote(dir + "/exit_code") + " ]; then printf 'STATE=completed\\nEXIT_CODE='; cat " + quote(dir + "/exit_code") +
+                val waitSeconds = args.optInt("wait_seconds", 3).coerceIn(1, 10)
+                val command = "sleep " + waitSeconds + "; if [ -f " + quote(dir + "/exit_code") + " ]; then printf 'STATE=completed\\nEXIT_CODE='; cat " + quote(dir + "/exit_code") +
                     "; elif [ -f " + quote(dir + "/pid") + " ] && kill -0 \$(cat " + quote(dir + "/pid") + ") 2>/dev/null; then printf 'STATE=running\\n'; else printf 'STATE=unknown\\n'; fi; printf '\\n--- LATEST OUTPUT ---\\n'; tail -n 100 " + quote(dir + "/output.log") + " 2>/dev/null || true"
                 runTermux(activity, command, null, 25, "متابعة عملية Termux")
             }

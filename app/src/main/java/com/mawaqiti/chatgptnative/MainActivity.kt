@@ -761,7 +761,7 @@ class MainActivity : Activity() {
                             .put("call_id", callId).put("name", name).put("arguments", args.toString()))
                         roundInput.put(JSONObject().put("type", "function_call_output")
                             .put("call_id", callId).put("output", output))
-                        recordTask("أداة Codex: $name", if (output.contains("\\"error\\"")) "لم تنفذ: $output" else "تمت معالجة طلب الأداة")
+                        recordTask("أداة Codex: $name", if (output.contains("\"error\"")) "لم تنفذ: $output" else "تمت معالجة طلب الأداة")
                     }
                     rounds++
                 }

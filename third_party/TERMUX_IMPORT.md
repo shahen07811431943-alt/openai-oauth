@@ -1,21 +1,18 @@
-# Termux upstream source pin
+# Termux upstream source import
 
-This directory is a Git submodule pointing to the official Termux app source.
+The official Termux v0.118.3 source is vendored directly into this repository.
 
 - Upstream: https://github.com/termux/termux-app
-- Pinned release: v0.118.3
 - Pinned commit: 5b657c6adf4304e5198951ce815fe0205dcac29c
+- Source location: `third_party/termux-app/`
 
-The submodule contains the upstream Android app, terminal UI, shared Android utilities,
-installer/service code, manifests, resources and build configuration.
+The Termux application is the single APK host and launcher. The existing ChatGPT
+native client source is compiled into that same Android application and opened from
+Termux's own context menu. Its OAuth login, encrypted session storage, model
+discovery, Codex Responses API transport and existing tool-call flow are retained.
 
-IMPORTANT:
-This is a source import step, not yet a completed in-process integration.
-The upstream app currently uses the `com.termux` application identity and its own
-bootstrap/runtime paths. The host app must not simply copy the upstream Java files
-or add the upstream app module as-is. A following integration stage must adapt the
-package identity, runtime data paths, manifest components, native build and bootstrap
-installation for the single ChatGPT APK while preserving upstream licensing notices.
+The ChatGPT source is compiled from `app/src/main/java` and `app/src/main/res`;
+it is not shipped as a second application or a second APK.
 
-To fetch the pinned source locally:
-`git submodule update --init --recursive third_party/termux-app`
+This is an integration test build. The Termux upstream modules, native terminal
+engine, installer and bootstrap/runtime remain included in the unified app build.

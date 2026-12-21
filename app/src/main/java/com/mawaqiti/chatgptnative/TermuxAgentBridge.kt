@@ -49,10 +49,6 @@ internal object TermuxAgentBridge {
                 (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
             val callback = PendingIntent.getBroadcast(context, id.hashCode(), callbackIntent, flags)
 
-            // TermuxActivity normally starts this service. Ensure it exists when the
-            // assistant was launched directly from the launcher as well.
-            context.startService(Intent().setClassName(TERMUX_PACKAGE, TERMUX_SERVICE))
-
             val execute = Intent(ACTION_EXECUTE).apply {
                 setClassName(TERMUX_PACKAGE, TERMUX_SERVICE)
                 data = Uri.Builder().scheme(URI_SCHEME).path(BASH_PATH).build()

@@ -316,6 +316,22 @@ class MainActivity : Activity() {
             try { startActivity(Intent(this, com.termux.app.TermuxActivity::class.java)) }
             catch (e: Exception) { Toast.makeText(this, "تعذر فتح الطرفية: ${safeError(e)}", Toast.LENGTH_LONG).show() }
         }, true))
+        box.addView(button("اختبار اتصال العقل بطرفية Termux", {
+            status.text = "جارٍ اختبار الاتصال الحقيقي بالطرفية..."
+            worker.execute {
+                val result = try { JSONObject(CodexToolRuntime.execute(this, "termux_self_test", JSONObject()) { false }) }
+                    catch (e: Exception) { JSONObject().put("ok", false).put("error", safeError(e)) }
+                runOnUiThread {
+                    val stdout = result.optString("stdout")
+                    val passed = result.optBoolean("ok") && stdout.contains("CHATGPT_TERMUX_BRIDGE_OK") && stdout.contains("EXIT_CHECK=PASS")
+                    status.text = if (passed) "نجح اتصال العقل بطرفية Termux فعلياً" else "لم يكتمل اختبار اتصال Termux"
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle(if (passed) "اتصال Termux ناجح" else "تعذر إثبات اتصال Termux")
+                        .setMessage((stdout + "\\n" + result.optString("stderr") + "\\n" + result.optString("error")).take(6000))
+                        .setPositiveButton("إغلاق", null).show()
+                }
+            }
+        }))
         box.addView(button("عرض التطبيقات القابلة للتشغيل", {
             try {
                 val result = JSONObject(CodexToolRuntime.execute(this, "list_launcher_apps", JSONObject()) { false })

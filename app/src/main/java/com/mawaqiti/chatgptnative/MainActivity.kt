@@ -165,7 +165,7 @@ class MainActivity : Activity() {
         chatScroll = ScrollView(this).apply {
             isFillViewport = true
             clipToPadding = false
-            addView(chat, ScrollView.LayoutParams(-1, -2))
+            addView(chat, ViewGroup.LayoutParams(-1, -2))
         }
         chatScroll.background = rounded(C_PANEL, 18)
         page.addView(chatScroll, LinearLayout.LayoutParams(-1, 0, 1f))

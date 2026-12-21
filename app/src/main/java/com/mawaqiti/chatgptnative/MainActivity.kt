@@ -195,10 +195,10 @@ class MainActivity : Activity() {
         panel.addView(label("مساعد ChatGPT", 21f, C_TEXT, true))
         panel.addView(label("قائمة مساحة العمل", 12f, C_MUTED))
         panel.addView(button("＋  محادثة جديدة", {
-            chat.text = "محادثة جديدة"; prompt.setText(""); showScreen("chat"); toggleDrawer()
+            newConversation(); showScreen("chat"); toggleDrawer()
         }, true), LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(18); bottomMargin = dp(12) })
         val entries = listOf(
-            "chat" to "◉   المحادثات", "tasks" to "✓   المهام والعمليات",
+            "chat" to "◉   المحادثة", "history" to "▤   سجل المحادثات", "tasks" to "✓   المهام والعمليات",
             "tools" to "⚒   الأدوات المتصلة", "projects" to "▣   المشاريع والمستودعات",
             "files" to "▤   الملفات والمرفقات", "settings" to "⚙   الإعدادات"
         )
@@ -217,11 +217,12 @@ class MainActivity : Activity() {
         screenHost.removeAllViews()
         val view = when (key) {
             "chat" -> chatScreen
+            "history" -> conversationsScreen()
             "settings" -> buildSettingsScreen()
-            "tasks" -> infoScreen("المهام والعمليات", "ستظهر هنا المهام التي ينفذها الوكيل، وحالتها وسجل خطواتها ونتائجها. لن نعرض تقدماً وهمياً؛ يلزم ربط منفّذ الأدوات أولاً.")
-            "tools" -> infoScreen("الأدوات المتصلة", "اتصال Codex وتحديد النماذج يعملان عبر المنظومة الحالية. أدوات GitHub والملفات وتنفيذ الأوامر تحتاج إلى دمج منفصل قبل إظهارها كأدوات فعالة.")
-            "projects" -> infoScreen("المشاريع والمستودعات", "ستكون هنا المشاريع والفروع وعمليات البناء وملفات APK بعد ربط واجهة GitHub.")
-            else -> infoScreen("الملفات والمرفقات", "ستظهر هنا الملفات التي ترفعها والملفات والتقارير التي ينشئها المساعد بعد دمج إدارة الملفات.")
+            "tasks" -> tasksScreen()
+            "tools" -> toolsScreen()
+            "projects" -> projectsScreen()
+            else -> filesScreen()
         }
         screenHost.addView(view, FrameLayout.LayoutParams(-1, -1))
         shell.removeViewAt(shell.childCount - 1)
@@ -335,6 +336,72 @@ class MainActivity : Activity() {
                 if (!spoken.isNullOrBlank()) prompt.append(if (prompt.text.isNullOrBlank()) spoken else " $spoken")
             }
         }
+    }
+
+    private fun conversationsScreen(): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
+        box.addView(sectionTitle("سجل المحادثات"))
+        box.addView(button("＋ بدء محادثة جديدة", { newConversation(); showScreen("chat") }, true))
+        val scroll = ScrollView(this)
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val ids = try { JSONArray(uiPrefs.getString("conversation_ids", "[]")) } catch (_: Exception) { JSONArray() }
+        for (i in ids.length() - 1 downTo 0) {
+            val id = ids.optString(i)
+            val title = uiPrefs.getString("thread_title_$id", "محادثة")
+            val preview = uiPrefs.getString("thread_$id", "") ?: ""
+            list.addView(button("$title\n\${preview.take(90)}", {
+                saveChat()
+                activeConversationId = id
+                chat.text = uiPrefs.getString("thread_$id", "محادثة فارغة")
+                uiPrefs.edit().putString("active_conversation", id).apply()
+                showScreen("chat")
+            }))
+        }
+        if (ids.length() == 0) list.addView(label("لا توجد محادثات محفوظة بعد.", 13f, C_MUTED))
+        scroll.addView(list)
+        box.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        return box
+    }
+
+    private fun newConversation() {
+        saveChat()
+        activeConversationId = System.currentTimeMillis().toString()
+        chat.text = "محادثة جديدة"
+        prompt.setText("")
+        attachedContext = ""
+        saveChat()
+    }
+
+    private fun tasksScreen(): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
+        box.addView(sectionTitle("سجل العمليات"))
+        box.addView(label("يعرض الطلبات التي نفذها التطبيق ونتائجها الفعلية.", 12f, C_MUTED))
+        val scroll = ScrollView(this)
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val log = try { JSONArray(uiPrefs.getString("task_log", "[]")) } catch (_: Exception) { JSONArray() }
+        for (i in log.length() - 1 downTo 0) {
+            val item = log.optJSONObject(i) ?: continue
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                background = rounded(C_PANEL)
+                addView(label(item.optString("description"), 13f, C_TEXT, true))
+                addView(label(item.optString("state"), 11f, C_MUTED))
+            }
+            list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(7) })
+        }
+        if (log.length() == 0) list.addView(label("ستظهر هنا عمليات الإرسال بعد استخدامها.", 13f, C_MUTED))
+        scroll.addView(list)
+        box.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        return box
+    }
+
+    private fun recordTask(description: String, state: String) {
+        val log = try { JSONArray(uiPrefs.getString("task_log", "[]")) } catch (_: Exception) { JSONArray() }
+        log.put(JSONObject().put("description", description).put("state", state).put("time", System.currentTimeMillis()))
+        val trimmed = JSONArray()
+        for (i in maxOf(0, log.length() - 40) until log.length()) trimmed.put(log.get(i))
+        uiPrefs.edit().putString("task_log", trimmed.toString()).apply()
     }
 
     private fun restoreChat() {
@@ -530,6 +597,7 @@ class MainActivity : Activity() {
         if (models.isEmpty()) { status.text = "سجّل الدخول وحمّل النماذج من الإعدادات أولاً"; return }
         val model = selectedModel?.takeIf { models.contains(it) } ?: models.first()
         chat.append("\n\nأنت:\n$text\n\nالمساعد • $model:\nجارٍ إرسال الطلب واستقبال الرد...")
+        recordTask("إرسال إلى $model: ${text.take(45)}", "قيد التنفيذ")
         saveChat()
         prompt.setText("")
         sendButton.isEnabled = false
@@ -560,6 +628,7 @@ class MainActivity : Activity() {
                     val current = chat.text.toString().replace("جارٍ إرسال الطلب واستقبال الرد...", answer)
                     chat.text = current
                     lastAnswer = answer
+                    recordTask("اكتمل الطلب إلى $model", "نجاح • HTTP 200 • ${answer.length} حرفاً")
                     status.text = "تم الرد بنجاح • HTTP 200 • ${answer.length} حرفاً"
                     saveChat()
                     chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
@@ -567,6 +636,7 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 runOnUiThread {
                     chat.append("\nتعذر إكمال الطلب: ${safeError(e)}")
+                    recordTask("فشل الطلب إلى $model", safeError(e))
                     status.text = "تعذر إكمال الطلب"
                     saveChat()
                 }

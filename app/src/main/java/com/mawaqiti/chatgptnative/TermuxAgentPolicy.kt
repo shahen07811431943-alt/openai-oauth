@@ -50,10 +50,10 @@ internal object TermuxAgentPolicy {
     fun requiresApproval(command: String): Boolean {
         val c = command.lowercase()
         val patterns = listOf(
-            Regex("""(^|[;&|\s])(rm|rmdir|shred|wipefs|mkfs|fdisk|parted|dd)([;&|\s]|$)"""),
-            Regex("""(^|[;&|\s])(su|sudo|doas|reboot|shutdown|poweroff)([;&|\s]|$)"""),
+            Regex("""(^|[^a-z0-9_])(rm|rmdir|shred|wipefs|mkfs|fdisk|parted|dd)([;&|\s]|$)"""),
+            Regex("""(^|[^a-z0-9_])(su|sudo|doas|reboot|shutdown|poweroff)([;&|\s]|$)"""),
             Regex("""chmod\s+(-r\s+)?777|chown\s+-r"""),
-            Regex("""(^|[;&|\s])(curl|wget|nc|netcat|scp|sftp|ssh|ftp)([;&|\s]|$)"""),
+            Regex("""(^|[^a-z0-9_])(curl|wget|nc|netcat|scp|sftp|ssh|ftp)([;&|\s]|$)"""),
             Regex("""(^|[;&|\s])git\s+push([;&|\s]|$)"""),
             Regex("""(^|[;&|\s])gh\s+(release|repo\s+create|gist\s+create)([;&|\s]|$)"""),
             Regex("""(https?://|/\.ssh/|/\.gnupg/|\.env|id_rsa|id_ed25519|credentials|password|secret|token)"""),

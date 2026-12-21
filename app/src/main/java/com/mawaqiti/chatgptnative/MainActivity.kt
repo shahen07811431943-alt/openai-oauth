@@ -766,9 +766,13 @@ class MainActivity : Activity() {
                     if (!toolEnabled) throw Exception("الأدوات غير مدعومة لهذا النموذج.")
                     for (i in 0 until turn.calls.length()) {
                         val call = turn.calls.getJSONObject(i)
-                        val name = call.optString("name")
-                        val callId = call.optString("call_id")
-                        val args = try { JSONObject(call.optString("arguments", "{}")) } catch (_: Exception) { JSONObject() }
+                        val name = call.optString("name").trim()
+                        val callId = call.optString("call_id").trim()
+                        if (name.isBlank() || callId.isBlank()) throw Exception("استجابة أداة غير مكتملة: اسم الأداة أو call_id مفقود.")
+                        val args = try { JSONObject(call.optString("arguments", "{}")) } catch (_: Exception) {
+                            JSONObject().put("_invalid_arguments", true)
+                        }
+                        if (args.optBoolean("_invalid_arguments")) throw Exception("تعذر تحليل معاملات الأداة: $name")
                         val output = CodexToolRuntime.execute(this, name, args) { message -> requestToolApproval(message) }
                         roundInput.put(JSONObject().put("type", "function_call")
                             .put("call_id", callId).put("name", name).put("arguments", args.toString()))
@@ -780,23 +784,26 @@ class MainActivity : Activity() {
                 }
                 if (answer.isBlank()) throw Exception("تجاوز الوكيل الحد الآمن لجولات الأدوات أو لم يُرجع رداً نهائياً.")
                 runOnUiThread {
-                    val current = chat.text.toString().replace("جارٍ إرسال الطلب واستقبال الرد...", answer)
-                    chat.text = current
                     lastAnswer = answer
                     val completedHistory = try { JSONArray(uiPrefs.getString("messages_$conversationId", "[]")) } catch (_: Exception) { JSONArray() }
                     completedHistory.put(JSONObject().put("role", "assistant").put("content", answer))
                     uiPrefs.edit().putString("messages_$conversationId", completedHistory.toString()).apply()
                     recordTask("اكتمل الطلب إلى $model", "نجاح • HTTP 200 • ${answer.length} حرفاً")
-                    status.text = "تم الرد بنجاح • HTTP 200 • ${answer.length} حرفاً"
-                    saveChat()
-                    chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+                    if (activeConversationId == conversationId) {
+                        chat.text = chat.text.toString().replace("جارٍ إرسال الطلب واستقبال الرد...", answer)
+                        status.text = "تم الرد بنجاح • HTTP 200 • ${answer.length} حرفاً"
+                        saveChat()
+                        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
+                    }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    chat.append("\nتعذر إكمال الطلب: ${safeError(e)}")
+                    if (activeConversationId == conversationId) {
+                        chat.append("\nتعذر إكمال الطلب: ${safeError(e)}")
+                        status.text = "تعذر إكمال الطلب"
+                        saveChat()
+                    }
                     recordTask("فشل الطلب إلى $model", safeError(e))
-                    status.text = "تعذر إكمال الطلب"
-                    saveChat()
                 }
             } finally { runOnUiThread { sendButton.isEnabled = true } }
         }

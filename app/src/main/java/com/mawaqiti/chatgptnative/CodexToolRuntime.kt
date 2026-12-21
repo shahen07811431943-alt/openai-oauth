@@ -17,6 +17,13 @@ internal object CodexToolRuntime {
         put(fn("open_url", "Open an HTTPS URL after user confirmation.", obj("url" to str("HTTPS URL"), req = listOf("url"))))
         put(fn("open_app", "Open an installed app after user confirmation.", obj("package_name" to str("Package name"), req = listOf("package_name"))))
         put(fn("termux_get_environment", "Inspect Termux OS, architecture, paths, shell and installed developer tools.", empty()))
+        put(fn("termux_self_test", "Run a real end-to-end diagnostic through the embedded Termux service and verify stdout, exit code, shell and storage access.", empty()))
+        put(fn("termux_workspace_summary", "Summarize workspace folders, disk space, Git repositories and installed developer toolchain.", empty()))
+        put(fn("termux_list_jobs", "List persistent background jobs, their state, exit codes and latest log lines, including after app restart.", empty()))
+        put(fn("termux_list_workspaces", "List project workspaces previously remembered by the agent.", empty()))
+        put(fn("termux_remember_workspace", "Persist a project path, label and non-secret notes for future sessions.", obj("path" to str("Project directory"), "label" to str("Project name"), "notes" to str("Non-secret project notes"), req = listOf("path", "label"))))
+        put(fn("termux_write_file", "Create or atomically replace a UTF-8 text file inside the approved workspace.", obj("path" to str("Destination file path"), "content" to str("Complete UTF-8 file contents"), req = listOf("path", "content"))))
+        put(fn("termux_delete_path", "Delete a file or directory inside the approved workspace after explicit confirmation. Workspace roots cannot be deleted.", obj("path" to str("File or directory to delete"), req = listOf("path"))))
         put(fn("termux_run_command", "Run shell commands, scripts, package operations, builds and tests in integrated Termux as the normal app user. Destructive, privilege-escalating, credential-access and outbound-transfer commands require confirmation.", obj(
             "command" to str("Shell command or script"),
             "cwd" to str("Optional working directory"),

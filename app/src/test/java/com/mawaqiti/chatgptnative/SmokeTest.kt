@@ -1,6 +1,7 @@
 package com.mawaqiti.chatgptnative
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class SmokeTest {
@@ -14,8 +15,8 @@ class SmokeTest {
         assertEquals(TermuxAgentPolicy.HOME + "/projects/demo", TermuxAgentPolicy.normalizeWorkspacePath("projects/demo"))
     }
     @Test fun parentTraversalIsRejected() {
-        assertEquals(null, TermuxAgentPolicy.normalizeWorkspacePath("../private"))
-        assertEquals(null, TermuxAgentPolicy.normalizeWorkspacePath(TermuxAgentPolicy.HOME + "/../../etc"))
+        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("../private"))
+        assertNull(TermuxAgentPolicy.normalizeWorkspacePath(TermuxAgentPolicy.HOME + "/../../etc"))
     }
     @Test fun sharedStorageIsAnAllowedWorkspace() {
         assertEquals("/storage/emulated/0/Download", TermuxAgentPolicy.normalizeWorkspacePath("/storage/emulated/0/Download"))

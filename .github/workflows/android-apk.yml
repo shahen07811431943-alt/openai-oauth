@@ -1,4 +1,4 @@
-name: Android APK Test Build
+name: Termux + ChatGPT Unified APK
 
 on:
   workflow_dispatch:
@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build and test debug APK
+    name: Verify tests and assemble unified debug APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -55,11 +55,8 @@ jobs:
           yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
           "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;22.1.7171670"
 
-      - name: Run unit tests
-        run: gradle :app:testDebugUnitTest --stacktrace
-
-      - name: Assemble debug APK
-        run: gradle :app:assembleDebug --stacktrace
+      - name: Run tests and assemble APK in one Gradle invocation
+        run: gradle :app:testDebugUnitTest :app:assembleDebug --stacktrace
 
       - name: Verify APK exists
         shell: bash

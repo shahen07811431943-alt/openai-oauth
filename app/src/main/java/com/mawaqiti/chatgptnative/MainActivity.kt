@@ -290,6 +290,10 @@ class MainActivity : Activity() {
         box.addView(label("يفحص التطبيق قبول واجهة Codex للأدوات السحابية الموثقة، ثم يسجل هل استُخدمت فعلياً أم قُبل تعريفها فقط. هذا الفحص لا يكشف تلقائياً كل خدمات حساب ChatGPT أو الاتصالات الخاصة غير المهيأة.", 12f, C_MUTED))
         box.addView(button("فحص الأدوات السحابية الآن", { discoverCloudTools() }, true).apply { isEnabled = supportsTools })
         val scan = try { JSONArray(uiPrefs.getString("cloud_discovery", "[]")) } catch (_: Exception) { JSONArray() }
+        val enabledCloud = try { JSONArray(uiPrefs.getString("cloud_enabled_tools", "[]")) } catch (_: Exception) { JSONArray() }
+        box.addView(label("الأدوات السحابية المفعّلة للمحادثة: " +
+            (if (enabledCloud.length() == 0) "لا توجد أدوات مؤكدة بعد" else (0 until enabledCloud.length()).joinToString("، ") { enabledCloud.optString(it) }),
+            12f, if (enabledCloud.length() == 0) C_MUTED else Color.rgb(74, 190, 130)))
         if (scan.length() > 0) {
             box.addView(label("آخر فحص: ${scan.length()} نتيجة", 13f, C_TEXT, true))
             for (i in 0 until scan.length()) {
@@ -389,7 +393,13 @@ class MainActivity : Activity() {
                     recordTask("فشل فحص سحابي: $toolType", safeError(e), item.toString())
                 }
             }
-            uiPrefs.edit().putString("cloud_discovery", results.toString()).apply()
+            val enabledCloud = JSONArray()
+            for (i in 0 until results.length()) {
+                val item = results.optJSONObject(i) ?: continue
+                if (item.optBoolean("invoked", false)) enabledCloud.put(item.optString("tool_type"))
+            }
+            uiPrefs.edit().putString("cloud_discovery", results.toString())
+                .putString("cloud_enabled_tools", enabledCloud.toString()).apply()
             runOnUiThread {
                 status.text = "اكتمل فحص الأدوات السحابية: ${results.length()} نتائج. افتح مركز الأدوات لنسخ التقرير."
                 if (currentScreen == "tools") showScreen("tools", addToBackStack = false)
@@ -890,7 +900,18 @@ class MainActivity : Activity() {
                     body.put("parallel_tool_calls", false)
                 }
                 val toolEnabled = !liteModels.contains(model)
-                if (toolEnabled) body.put("tools", CodexToolRuntime.definitions()).put("tool_choice", "auto")
+                if (toolEnabled) {
+                    val requestTools = CodexToolRuntime.definitions()
+                    val enabledCloud = try { JSONArray(uiPrefs.getString("cloud_enabled_tools", "[]")) } catch (_: Exception) { JSONArray() }
+                    for (i in 0 until enabledCloud.length()) {
+                        when (enabledCloud.optString(i)) {
+                            "web_search" -> requestTools.put(JSONObject().put("type", "web_search"))
+                            "code_interpreter" -> requestTools.put(JSONObject().put("type", "code_interpreter")
+                                .put("container", JSONObject().put("type", "auto")))
+                        }
+                    }
+                    body.put("tools", requestTools).put("tool_choice", "auto")
+                }
                 var roundInput = JSONArray(body.getJSONArray("input").toString())
                 var answer = ""
                 var rounds = 0

@@ -5,11 +5,14 @@ on:
   push:
     branches:
       - feature/modern-arabic-ui
+      - integration/termux-chatgpt
     paths:
       - "app/**"
       - "*.gradle.kts"
       - "settings.gradle.kts"
       - ".github/workflows/android-apk.yml"
+      - "third_party/**"
+      - ".gitmodules"
 
 permissions:
   contents: read

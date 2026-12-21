@@ -52,12 +52,13 @@ class MainActivity : Activity() {
     private lateinit var chatScroll: ScrollView
     private var currentScreen = "chat"
     private val uiPrefs by lazy { getSharedPreferences("assistant_ui", MODE_PRIVATE) }
-    private val C_BG = Color.rgb(12, 18, 30)
-    private val C_PANEL = Color.rgb(23, 32, 48)
-    private val C_CARD = Color.rgb(30, 41, 59)
+    private val lightTheme get() = uiPrefs.getBoolean("light_theme", false)
+    private val C_BG get() = if (lightTheme) Color.rgb(246, 248, 252) else Color.rgb(12, 18, 30)
+    private val C_PANEL get() = if (lightTheme) Color.rgb(232, 237, 245) else Color.rgb(23, 32, 48)
+    private val C_CARD get() = if (lightTheme) Color.rgb(220, 228, 240) else Color.rgb(30, 41, 59)
     private val C_ACCENT = Color.rgb(45, 125, 246)
-    private val C_TEXT = Color.rgb(241, 245, 249)
-    private val C_MUTED = Color.rgb(160, 174, 192)
+    private val C_TEXT get() = if (lightTheme) Color.rgb(20, 29, 43) else Color.rgb(241, 245, 249)
+    private val C_MUTED get() = if (lightTheme) Color.rgb(83, 98, 118) else Color.rgb(160, 174, 192)
     private val liteModels = mutableSetOf<String>()
     private var session: Session? = null
     private val store by lazy { SecureSessionStore(this) }
@@ -326,7 +327,7 @@ class MainActivity : Activity() {
         val account = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(12)); background = rounded(C_PANEL) }
         account.addView(label(if (session == null) "غير مسجل الدخول" else "حساب ChatGPT متصل أو محفوظ", 15f, C_TEXT, true))
         account.addView(label("تسجيل الدخول يستخدم نفس OAuth الحالي دون تغيير مساره أو بياناته.", 11f, C_MUTED))
-        loginButton = button("تسجيل الدخول بحساب ChatGPT", { beginLogin() }, true)
+        loginButton = button(if (session == null) "تسجيل الدخول بحساب ChatGPT" else "إعادة ربط حساب ChatGPT", { beginLogin() }, true)
         account.addView(loginButton, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(10) })
         account.addView(label("النماذج المتاحة في حسابك", 14f, C_TEXT, true))
         modelSpinner = Spinner(this)
@@ -344,8 +345,11 @@ class MainActivity : Activity() {
         account.addView(button("تسجيل الخروج", { logout() }), LinearLayout.LayoutParams(-1, dp(46)))
         body.addView(account)
         body.addView(sectionTitle("المظهر واللغة"))
-        body.addView(settingsCard("اللغة", "العربية — دعم الإنجليزية ضمن خطة الواجهة"))
-        body.addView(settingsCard("المظهر", "واجهة داكنة حالياً؛ إعداد التبديل الفعلي سيضاف مع دعم الثيم"))
+        body.addView(settingsCard("اللغة", "الواجهة العربية حالياً؛ الترجمة الإنجليزية الكاملة لم تُفعّل بعد."))
+        body.addView(button(if (lightTheme) "تفعيل المظهر الداكن" else "تفعيل المظهر الفاتح", {
+            uiPrefs.edit().putBoolean("light_theme", !lightTheme).apply()
+            recreate()
+        }))
         body.addView(sectionTitle("الصوت والخصوصية"))
         body.addView(settingsCard("الصوت", "الإملاء الصوتي وقراءة الرد يستخدمان خدمات Android المتاحة على الجهاز"))
         body.addView(settingsCard("الخصوصية", "جلسة OAuth محفوظة مشفرة باستخدام Android Keystore"))
@@ -389,7 +393,9 @@ class MainActivity : Activity() {
             Toast.makeText(this, "لا يوجد رد لقراءته.", Toast.LENGTH_SHORT).show()
             return
         }
-        speechTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "assistant_reply")
+        val tts = speechTts
+        if (tts == null) Toast.makeText(this, "خدمة قراءة النص غير جاهزة على الجهاز.", Toast.LENGTH_SHORT).show()
+        else tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "assistant_reply")
     }
 
     @Deprecated("Deprecated in Android API; retained for compatibility with minSdk 26")
@@ -407,6 +413,7 @@ class MainActivity : Activity() {
                     } ?: throw Exception("تعذر قراءة الملف")
                     attachedContext = content
                     Toast.makeText(this, "تم إرفاق محتوى الملف بالمحادثة.", Toast.LENGTH_SHORT).show()
+                    if (currentScreen == "files") showScreen("files")
                 } catch (e: Exception) {
                     Toast.makeText(this, "تعذر إرفاق الملف: ${safeError(e)}", Toast.LENGTH_LONG).show()
                 }
@@ -449,6 +456,7 @@ class MainActivity : Activity() {
         chat.text = "محادثة جديدة"
         prompt.setText("")
         attachedContext = ""
+        lastAnswer = ""
         saveChat()
     }
 

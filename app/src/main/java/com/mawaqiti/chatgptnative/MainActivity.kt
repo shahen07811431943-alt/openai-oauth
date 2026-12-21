@@ -1015,8 +1015,8 @@ class MainActivity : Activity() {
                                 output.contains("STATE=running") -> "Termux ما زال ينفّذ العملية؛ تتم متابعة المخرجات..."
                                 output.contains("STATE=completed") && exitCode == "0" -> "Termux أكمل العملية بنجاح • exit 0"
                                 output.contains("STATE=completed") && exitCode != null -> "Termux أنهى العملية بخطأ • exit $exitCode"
-                                output.contains("\\"timeout\\":true") -> "انتهت مهلة انتظار الرد؛ قد تستمر العملية، افحص حالتها."
-                                output.contains("\\"ok\\":false") -> "تعذر تنفيذ أمر Termux؛ جارٍ تحليل الخطأ."
+                                output.contains("timeout") && output.contains("true") -> "انتهت مهلة انتظار الرد؛ قد تستمر العملية، افحص حالتها."
+                                output.contains("ok") && output.contains("false") -> "تعذر تنفيذ أمر Termux؛ جارٍ تحليل الخطأ."
                                 else -> "وصل رد من Termux • $name"
                             }
                             runOnUiThread { if (activeConversationId == conversationId) status.text = liveState }

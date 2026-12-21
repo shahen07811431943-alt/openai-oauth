@@ -901,7 +901,17 @@ class MainActivity : Activity() {
                         auth = refreshSession()
                         response = codexResponse(auth, body)
                     }
-                    if (response.first !in 200..299) throw HttpFailure(response.first, extractError(response.second, response.first))
+                    val cloudMarkers = listOf("web_search_call", "code_interpreter_call", "image_generation_call", "file_search_call", "mcp_list_tools", "mcp_call", "computer_call")
+                    val detectedCloudEvents = cloudMarkers.filter { response.second.contains(it) }
+                    if (detectedCloudEvents.isNotEmpty()) {
+                        recordTask("أدوات سحابية في المحادثة", detectedCloudEvents.joinToString("، "),
+                            JSONObject().put("detected_events", JSONArray(detectedCloudEvents))
+                                .put("http_status", response.first).put("raw_response", response.second.take(10000)).toString())
+                    }
+                    if (response.first !in 200..299) {
+                        recordTask("استجابة سحابية غير ناجحة", "HTTP ${response.first}: ${extractError(response.second, response.first)}", response.second.take(10000))
+                        throw HttpFailure(response.first, extractError(response.second, response.first))
+                    }
                     val turn = parseSseTurn(response.second)
                     if (turn.calls.length() == 0) {
                         answer = turn.text
@@ -922,7 +932,8 @@ class MainActivity : Activity() {
                             .put("call_id", callId).put("name", name).put("arguments", args.toString()))
                         roundInput.put(JSONObject().put("type", "function_call_output")
                             .put("call_id", callId).put("output", output))
-                        recordTask("أداة Codex: $name", if (output.contains("\"error\"")) "لم تنفذ: $output" else "تمت معالجة طلب الأداة")
+                        recordTask("أداة Codex: $name", if (output.contains("\"error\"")) "لم تنفذ: $output" else "تمت معالجة طلب الأداة",
+                            JSONObject().put("tool", name).put("arguments", args).put("output", output).toString())
                     }
                     rounds++
                 }

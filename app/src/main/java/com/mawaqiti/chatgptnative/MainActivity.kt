@@ -236,8 +236,22 @@ class MainActivity : Activity() {
 
     private fun toolsScreen(): View {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
-        box.addView(sectionTitle("أدوات الهاتف"))
-        box.addView(label("إجراءات محلية تعمل مباشرة على الجهاز. هذه ليست ادعاءً بأن نموذج Codex يملك أدوات تنفيذ برمجية.", 12f, C_MUTED))
+        box.addView(sectionTitle("مركز الأدوات المتصلة"))
+        val model = selectedModel ?: "لم يتم اختيار نموذج"
+        val supportsTools = selectedModel != null && !liteModels.contains(selectedModel)
+        box.addView(label("النموذج الحالي: $model", 12f, C_TEXT, true))
+        box.addView(label(if (supportsTools) "أدوات الجهاز مضافة إلى طلبات Codex لهذا النموذج. كل إجراء يغيّر حالة الجهاز يحتاج موافقتك." else "هذا النموذج غير مفعّل حالياً لاستدعاء أدوات الجهاز. اختر نموذجاً آخر من الإعدادات إذا كانت الأدوات مطلوبة.", 12f, if (supportsTools) Color.rgb(74, 190, 130) else C_MUTED))
+        box.addView(sectionTitle("الأدوات التي يستطيع الوكيل استدعاءها"))
+        box.addView(label("• get_device_info — معلومات الجهاز وإصدار Android\\n• get_current_time — الوقت والمنطقة الزمنية\\n• list_launcher_apps — التطبيقات القابلة للتشغيل\\n• open_url — فتح رابط HTTPS بعد موافقتك\\n• open_app — تشغيل تطبيق بعد موافقتك", 13f, C_TEXT))
+        box.addView(button("عرض التطبيقات القابلة للتشغيل", {
+            try {
+                val result = JSONObject(CodexToolRuntime.execute(this, "list_launcher_apps", JSONObject()) { false })
+                val apps = result.optJSONArray("apps") ?: JSONArray()
+                val lines = (0 until apps.length()).mapNotNull { i -> apps.optJSONObject(i)?.let { it.optString("label") + "  •  " + it.optString("package_name") } }
+                android.app.AlertDialog.Builder(this).setTitle("التطبيقات المتاحة (${apps.length()})")
+                    .setMessage(lines.joinToString("\\n").ifBlank { "لم يتم العثور على تطبيقات." }).setPositiveButton("إغلاق", null).show()
+            } catch (e: Exception) { Toast.makeText(this, safeError(e), Toast.LENGTH_LONG).show() }
+        }))
         box.addView(button("نسخ آخر رد", {
             val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
             clipboard.setPrimaryClip(android.content.ClipData.newPlainText("آخر رد", lastAnswer.ifBlank { chat.text.toString() }))
@@ -248,9 +262,8 @@ class MainActivity : Activity() {
             startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, value), "مشاركة الرد"))
         }))
         box.addView(button("فتح المتصفح", { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://www.google.com"))) }))
-        return box
+        return ScrollView(this).apply { addView(box) }
     }
-
     private fun filesScreen(): View {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
         box.addView(sectionTitle("الملفات والمرفقات"))
@@ -812,41 +825,48 @@ class MainActivity : Activity() {
     private fun parseSseTurn(raw: String): ParsedTurn {
         val out = StringBuilder()
         var calls = JSONArray()
-        raw.lineSequence().filter { it.startsWith("data:") }.forEach { line ->
-            val data = line.removePrefix("data:").trim()
-            if (data.isBlank() || data == "[DONE]") return@forEach
-            try {
-                val obj = JSONObject(data)
-                when (obj.optString("type")) {
-                    "response.output_text.delta" -> out.append(obj.optString("delta"))
-                    "response.completed" -> {
-                        val output = obj.optJSONObject("response")?.optJSONArray("output")
-                        if (output != null) {
-                            calls = JSONArray()
-                            for (i in 0 until output.length()) {
-                                val item = output.optJSONObject(i) ?: continue
-                                when (item.optString("type")) {
-                                    "function_call" -> calls.put(item)
-                                    "message" -> {
-                                        val content = item.optJSONArray("content") ?: continue
-                                        for (j in 0 until content.length()) {
-                                            val part = content.optJSONObject(j)
-                                            if (part?.optString("type") == "output_text" && out.isEmpty()) out.append(part.optString("text"))
-                                        }
-                                    }
+        val dataLines = mutableListOf<String>()
+        fun consumeEvent() {
+            if (dataLines.isEmpty()) return
+            val data = dataLines.joinToString("\\n").trim()
+            dataLines.clear()
+            if (data.isBlank() || data == "[DONE]") return
+            val obj = try { JSONObject(data) } catch (_: Exception) { return }
+            when (obj.optString("type")) {
+                "response.output_text.delta" -> out.append(obj.optString("delta"))
+                "response.completed" -> {
+                    val output = obj.optJSONObject("response")?.optJSONArray("output") ?: JSONArray()
+                    calls = JSONArray()
+                    for (i in 0 until output.length()) {
+                        val item = output.optJSONObject(i) ?: continue
+                        when (item.optString("type")) {
+                            "function_call" -> calls.put(item)
+                            "message" -> {
+                                val content = item.optJSONArray("content") ?: continue
+                                for (j in 0 until content.length()) {
+                                    val part = content.optJSONObject(j)
+                                    if (part?.optString("type") == "output_text" && out.isEmpty()) out.append(part.optString("text"))
                                 }
                             }
                         }
                     }
-                    "error", "response.failed" -> throw Exception(obj.toString())
                 }
-            } catch (e: Exception) {
-                if (e.message?.startsWith("{") == true) throw e
+                "error", "response.failed" -> {
+                    val detail = obj.optJSONObject("response")?.optJSONObject("error")?.optString("message")
+                        ?: obj.optJSONObject("error")?.optString("message") ?: obj.toString()
+                    throw Exception(detail)
+                }
             }
         }
+        raw.lineSequence().forEach { line ->
+            when {
+                line.isBlank() -> consumeEvent()
+                line.startsWith("data:") -> dataLines.add(line.removePrefix("data:").trimStart())
+            }
+        }
+        consumeEvent()
         return ParsedTurn(out.toString(), calls)
     }
-
     private fun requestToolApproval(message: String): Boolean {
         val latch = java.util.concurrent.CountDownLatch(1)
         val approved = java.util.concurrent.atomic.AtomicBoolean(false)

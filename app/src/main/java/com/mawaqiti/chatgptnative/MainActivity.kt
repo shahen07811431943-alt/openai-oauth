@@ -337,10 +337,23 @@ class MainActivity : Activity() {
         }
     }
 
-        val saved = uiPrefs.getString("chat_text", null)
+    private fun restoreChat() {
+        val saved = uiPrefs.getString("thread_$activeConversationId", null) ?: uiPrefs.getString("chat_text", null)
         if (!saved.isNullOrBlank()) chat.text = saved
     }
-    private fun saveChat() { uiPrefs.edit().putString("chat_text", chat.text.toString()).apply() }
+    private fun saveChat() {
+        val text = chat.text.toString()
+        val ids = try { JSONArray(uiPrefs.getString("conversation_ids", "[]")) } catch (_: Exception) { JSONArray() }
+        var exists = false
+        for (i in 0 until ids.length()) if (ids.optString(i) == activeConversationId) exists = true
+        if (!exists) ids.put(activeConversationId)
+        val title = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotBlank() }?.take(48) ?: "محادثة جديدة"
+        uiPrefs.edit().putString("active_conversation", activeConversationId)
+            .putString("conversation_ids", ids.toString())
+            .putString("thread_$activeConversationId", text)
+            .putString("thread_title_$activeConversationId", title)
+            .putString("chat_text", text).apply()
+    }
     private fun logout() {
         store.clear()
         session = null; models.clear(); liteModels.clear(); selectedModel = null

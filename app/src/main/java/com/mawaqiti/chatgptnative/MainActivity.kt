@@ -31,6 +31,9 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import android.util.Log
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
+import java.util.Locale
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
@@ -58,11 +61,15 @@ class MainActivity : Activity() {
     private val liteModels = mutableSetOf<String>()
     private var session: Session? = null
     private val store by lazy { SecureSessionStore(this) }
+    private var attachedContext = ""
+    private var lastAnswer = ""
+    private var speechTts: TextToSpeech? = null
 
     data class Session(val access: String, val refresh: String?, val idToken: String?, val accountId: String, val expiresAt: Long)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        speechTts = TextToSpeech(this) { result -> if (result == TextToSpeech.SUCCESS) speechTts?.language = Locale.getDefault() }
         buildUi()
         session = store.read()
         if (session != null) {
@@ -150,8 +157,9 @@ class MainActivity : Activity() {
         }
         composer.addView(prompt, LinearLayout.LayoutParams(-1, -2))
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        actions.addView(button("＋", { Toast.makeText(this, "إرفاق الملفات قيد الدمج", Toast.LENGTH_SHORT).show() }))
-        actions.addView(button("🎙", { Toast.makeText(this, "الصوت سيُفعّل بعد دمج خدمة التسجيل والتوليد", Toast.LENGTH_SHORT).show() }))
+        actions.addView(button("＋", { chooseTextFile() }))
+        actions.addView(button("🎙", { startVoiceInput() }))
+        actions.addView(button("🔊", { speakLastAnswer() }))
         actions.addView(label("يُرسل إلى نموذج Codex المحدد من الإعدادات", 10f, C_MUTED), LinearLayout.LayoutParams(0, -2, 1f))
         sendButton = button("إرسال  ↑", { sendMessage() }, true)
         actions.addView(sendButton)
@@ -272,7 +280,63 @@ class MainActivity : Activity() {
             background = rounded(C_PANEL); addView(label(title, 14f, C_TEXT, true)); addView(label(detail, 11f, C_MUTED))
         }.also { /* spacing is applied by the parent layout */ }
 
-    private fun restoreChat() {
+    private fun chooseTextFile() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/plain", "text/markdown", "application/json", "text/csv", "application/xml"))
+        }
+        startActivityForResult(intent, FILE_REQUEST)
+    }
+
+    private fun startVoiceInput() {
+        try {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "تحدث الآن")
+            }
+            startActivityForResult(intent, SPEECH_REQUEST)
+        } catch (_: Exception) {
+            Toast.makeText(this, "خدمة التعرف على الكلام غير متاحة على هذا الجهاز.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun speakLastAnswer() {
+        val text = lastAnswer.ifBlank { chat.text.toString().takeLast(3500) }
+        if (text.isBlank()) {
+            Toast.makeText(this, "لا يوجد رد لقراءته.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        speechTts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "assistant_reply")
+    }
+
+    @Deprecated("Deprecated in Android API; retained for compatibility with minSdk 26")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK || data == null) return
+        when (requestCode) {
+            FILE_REQUEST -> {
+                val uri = data.data ?: return
+                try {
+                    val content = contentResolver.openInputStream(uri)?.use { stream ->
+                        val bytes = stream.readBytes()
+                        if (bytes.size > 150_000) throw Exception("الملف أكبر من الحد المسموح 150 كيلوبايت")
+                        String(bytes, StandardCharsets.UTF_8)
+                    } ?: throw Exception("تعذر قراءة الملف")
+                    attachedContext = content
+                    Toast.makeText(this, "تم إرفاق محتوى الملف بالمحادثة.", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    Toast.makeText(this, "تعذر إرفاق الملف: \${safeError(e)}", Toast.LENGTH_LONG).show()
+                }
+            }
+            SPEECH_REQUEST -> {
+                val spoken = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+                if (!spoken.isNullOrBlank()) prompt.append(if (prompt.text.isNullOrBlank()) spoken else " $spoken")
+            }
+        }
+    }
+
         val saved = uiPrefs.getString("chat_text", null)
         if (!saved.isNullOrBlank()) chat.text = saved
     }
@@ -444,7 +508,11 @@ class MainActivity : Activity() {
     }
 
     private fun sendMessage() {
-        val text = prompt.text.toString().trim()
+        var text = prompt.text.toString().trim()
+        if (attachedContext.isNotBlank()) {
+            text += "\n\nمحتوى الملف المرفق:\n" + attachedContext
+            attachedContext = ""
+        }
         if (text.isEmpty()) { prompt.error = "اكتب رسالة أولاً"; return }
         if (models.isEmpty()) { status.text = "سجّل الدخول وحمّل النماذج من الإعدادات أولاً"; return }
         val model = selectedModel?.takeIf { models.contains(it) } ?: models.first()
@@ -478,6 +546,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     val current = chat.text.toString().replace("جارٍ إرسال الطلب واستقبال الرد...", answer)
                     chat.text = current
+                    lastAnswer = answer
                     status.text = "تم الرد بنجاح • HTTP 200 • ${answer.length} حرفاً"
                     saveChat()
                     chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
@@ -571,9 +640,11 @@ class MainActivity : Activity() {
     private fun safeError(e: Exception) = (e.message ?: e.javaClass.simpleName).take(350)
     private class HttpFailure(val code: Int, message: String): Exception(message)
 
-    override fun onDestroy() { super.onDestroy(); worker.shutdownNow() }
+    override fun onDestroy() { speechTts?.stop(); speechTts?.shutdown(); super.onDestroy(); worker.shutdownNow() }
 
     companion object {
+        const val FILE_REQUEST = 7101
+        const val SPEECH_REQUEST = 7102
         const val CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
         const val CODEX_BASE = "https://chatgpt.com/backend-api/codex"
         const val FALLBACK_VERSION = "0.144.1"

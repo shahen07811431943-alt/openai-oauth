@@ -236,9 +236,9 @@ internal object CodexToolRuntime {
         val encoded = android.util.Base64.encodeToString(content.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
         val tempName = "." + name + ".chatgpt-" + UUID.randomUUID().toString().replace("-", "") + ".tmp"
         val command = "mkdir -p -- " + quote(parentPath) + " || exit 2; p=\$(realpath -m -- " + quote(parentPath) +
-            ") || exit 2; " + workspaceCase("p") + "; tmp=\$p/" + quote(tempName) +
-            "; printf '%s' " + quote(encoded) + " | base64 -d > \"\$tmp\" && mv -f -- \"\$tmp\" \"\$p/" +
-            name.replace("'", "'\\''") + "\" && echo FILE_WRITTEN"
+            ") || exit 2; " + workspaceCase("\$p") + "; tmp=\$p/" + quote(tempName) +
+            "; dest=\$p/" + quote(name) + "; printf '%s' " + quote(encoded) +
+            " | base64 -d > "\$tmp" && mv -f -- "\$tmp" "\$dest" && echo FILE_WRITTEN"
         return runTermux(a, command, null, 40, "كتابة ملف Termux")
     }
 

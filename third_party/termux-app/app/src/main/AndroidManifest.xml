@@ -207,6 +207,11 @@
             android:name="com.sec.android.support.multiwindow"
             android:value="true" />
 
+        <receiver
+            android:name="com.mawaqiti.chatgptnative.TermuxAgentResultReceiver"
+            android:enabled="true"
+            android:exported="false" />
+
         <activity
             android:name="com.mawaqiti.chatgptnative.MainActivity"
             android:exported="false"

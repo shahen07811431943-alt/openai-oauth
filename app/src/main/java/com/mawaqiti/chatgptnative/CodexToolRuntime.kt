@@ -21,6 +21,9 @@ internal object CodexToolRuntime {
             "cwd" to str("Optional working directory"),
             "timeout_seconds" to JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 180),
             req = listOf("command"))))
+        put(fn("termux_start_job", "Start a long-running Termux command without blocking chat. Poll termux_get_job_status until completed and inspect exit_code and output.", obj("command" to str("Shell command or script"), "cwd" to str("Optional working directory"), req = listOf("command"))))
+        put(fn("termux_get_job_status", "Check whether a Termux job is running or completed and retrieve its exit code and latest output. Poll while state is running; success requires exit_code zero.", obj("job_id" to str("Job ID returned by termux_start_job"), req = listOf("job_id"))))
+        put(fn("termux_stop_job", "Stop a running Termux job after explicit user confirmation.", obj("job_id" to str("Job ID returned by termux_start_job"), req = listOf("job_id"))))
         put(fn("termux_list_directory", "List files in Termux home or shared storage.", obj("path" to str("Directory path; defaults to Termux home"))))
         put(fn("termux_read_file", "Read UTF-8 text files in Termux home or shared storage; credential-like files require confirmation.", obj("path" to str("File path"), req = listOf("path"))))
         put(fn("termux_installed_packages", "List installed Termux packages.", empty()))
@@ -75,6 +78,29 @@ internal object CodexToolRuntime {
                     error("User declined the command.")
                 } else runTermux(activity, command, cwd, timeout, "تنفيذ أمر Termux")
             }
+            "termux_start_job" -> {
+                val command = args.optString("command").trim()
+                val cwd = normalizeWorkdir(args.optString("cwd").trim().takeIf { it.isNotBlank() })
+                if (command.isBlank()) return error("Command is required.")
+                if (!workspacePath(cwd)) return error("Working directory must be inside Termux home or shared storage.")
+                if (risky(command) && !approve("This long-running command may be destructive, access sensitive data or transfer data outside. Allow it?\n\n" + command.take(1600))) {
+                    error("User declined the command.")
+                } else startJob(activity, command, cwd)
+            }
+            "termux_get_job_status" -> {
+                val id = validJobId(args.optString("job_id")) ?: return error("Invalid job_id.")
+                val dir = JOBS_HOME + "/" + id
+                val command = "if [ -f " + quote(dir + "/exit_code") + " ]; then printf 'STATE=completed\\nEXIT_CODE='; cat " + quote(dir + "/exit_code") +
+                    "; elif [ -f " + quote(dir + "/pid") + " ] && kill -0 \\$(cat " + quote(dir + "/pid") + ") 2>/dev/null; then printf 'STATE=running\\n'; else printf 'STATE=unknown\\n'; fi; printf '\\n--- LATEST OUTPUT ---\\n'; tail -n 100 " + quote(dir + "/output.log") + " 2>/dev/null || true"
+                runTermux(activity, command, null, 25, "متابعة عملية Termux")
+            }
+            "termux_stop_job" -> {
+                val id = validJobId(args.optString("job_id")) ?: return error("Invalid job_id.")
+                if (!approve("هل توافق على إرسال إشارة إيقاف لعملية Termux رقم " + id + "؟")) return error("User declined stopping the job.")
+                val dir = JOBS_HOME + "/" + id
+                val command = "if [ -f " + quote(dir + "/pid") + " ]; then p=\\$(cat " + quote(dir + "/pid") + "); kill -TERM \\$p 2>/dev/null && echo STOP_SIGNAL_SENT || echo PROCESS_NOT_RUNNING; else echo JOB_NOT_FOUND; fi"
+                runTermux(activity, command, null, 20, "إيقاف عملية Termux")
+            }
             "termux_list_directory" -> {
                 val path = args.optString("path").trim().ifBlank { "/data/data/com.termux/files/home" }
                 if (!workspacePath(path)) return error("المسار خارج Termux home أو shared storage.")
@@ -95,14 +121,40 @@ internal object CodexToolRuntime {
             else -> error("Tool not available: $name")
         }
     } catch (e: Exception) { error(e.message ?: e.javaClass.simpleName) }
+    }
+
+    private fun startJob(a: Activity, command: String, cwd: String): String {
+        val id = UUID.randomUUID().toString().replace("-", "")
+        val dir = JOBS_HOME + "/" + id
+        val runner = "cd \"\$1\" || { printf '125\\n' > \"\$2/exit_code\"; exit 0; }; eval \"\$3\"; rc=\\$?; printf '%s\\n' \"\\$rc\" > \"\$2/exit_code\""
+        val launch = "mkdir -p " + quote(dir) + " && { nohup bash -c " + quote(runner) + " _ " + quote(cwd) + " " + quote(dir) + " " + quote(command) +
+            " > " + quote(dir + "/output.log") + " 2>&1 < /dev/null & p=\\$!; printf '%s\\n' \"\\$p\" > " + quote(dir + "/pid") + "; printf '%s' \"\\$p\"; }"
+        val result = TermuxAgentBridge.run(a, launch, null, 25)
+        if (!result.optBoolean("ok")) return result.put("job_id", id).toString()
+        return JSONObject().put("ok", true).put("job_id", id).put("pid", result.optString("stdout").trim())
+            .put("state", "running").put("working_directory", cwd)
+            .put("message", "Started in background. Poll termux_get_job_status until completed.").toString()
+    }
+
+    private fun normalizeWorkdir(path: String?): String {
+        val p = path?.trim().orEmpty()
+        if (p.isBlank()) return TERMUX_HOME
+        val token = "$" + "HOME"
+        return if (p == token || p.startsWith(token + "/")) p.replaceFirst(token, TERMUX_HOME) else p
+    }
+
+    private fun validJobId(value: String): String? =
+        value.trim().takeIf { it.matches(Regex("[a-fA-F0-9]{32}")) }
 
     private fun runTermux(a: Activity, command: String, cwd: String?, timeout: Int, label: String): String {
         val r = TermuxAgentBridge.run(a, command, cwd, timeout); r.put("command_label", label); return r.toString()
     }
+    private const val TERMUX_HOME = "/data/data/com.termux/files/home"
+    private const val JOBS_HOME = TERMUX_HOME + "/.chatgpt-agent/jobs"
+
     private fun workspacePath(path: String): Boolean {
         val p = path.trim()
-        return p == "$" + "HOME" || p.startsWith("$" + "HOME/") ||
-            p == "/data/data/com.termux/files/home" || p.startsWith("/data/data/com.termux/files/home/") ||
+        return p == TERMUX_HOME || p.startsWith(TERMUX_HOME + "/") ||
             p == "/storage/emulated/0" || p.startsWith("/storage/emulated/0/") || p == "/sdcard" || p.startsWith("/sdcard/")
     }
     private fun sensitive(path: String) = listOf(".ssh", ".gnupg", ".termux", ".env", "credential", "secret", "token", "keystore", "password", "id_rsa", "id_ed25519").any { path.lowercase().contains(it) }

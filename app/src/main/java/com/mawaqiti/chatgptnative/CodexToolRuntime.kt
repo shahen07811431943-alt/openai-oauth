@@ -78,6 +78,19 @@ internal object CodexToolRuntime {
             "termux_get_environment" -> runTermux(activity,
                 "printf 'HOME=%s\\nPREFIX=%s\\nPATH=%s\\n' \$HOME \$PREFIX \$PATH; uname -a; termux-info 2>&1 | head -n 100; for x in bash apt pkg python python3 git node npm clang make cmake ruby perl; do command -v \$x 2>/dev/null || true; done",
                 null, 90, "فحص بيئة Termux")
+            "termux_self_test" -> runTermux(activity,
+                "set -eu; printf 'CHATGPT_TERMUX_BRIDGE_OK\\n'; printf 'HOME=%s\\n' \\$HOME; printf 'PREFIX=%s\\n' \\$PREFIX; printf 'PWD=%s\\n' \\$(pwd -P); printf 'UID='; id; printf 'BASH='; bash --version | head -n 1; printf 'STORAGE='; if [ -d /storage/emulated/0 ]; then echo available; else echo unavailable; fi; printf 'EXIT_CHECK=PASS\\n'",
+                null, 30, "اختبار اتصال Termux الحقيقي")
+            "termux_workspace_summary" -> runTermux(activity,
+                "printf '%s\\n' '--- OS ---'; uname -a; printf '%s\\n' '--- STORAGE ---'; df -h \\$HOME /storage/emulated/0 2>&1 | head -n 10; printf '%s\\n' '--- HOME DIRECTORIES ---'; find \\$HOME -mindepth 1 -maxdepth 1 -type d -print 2>/dev/null | head -n 80; printf '%s\\n' '--- GIT REPOSITORIES ---'; find \\$HOME -mindepth 2 -maxdepth 5 -type d -name .git -print 2>/dev/null | head -n 80; printf '%s\\n' '--- TOOLCHAIN ---'; for x in bash pkg apt python python3 git node npm clang make cmake ruby perl java javac gradle adb gh; do command -v \\$x 2>/dev/null || true; done",
+                null, 90, "ملخص مساحة العمل")
+            "termux_list_jobs" -> runTermux(activity, listJobsCommand(), null, 35, "قائمة عمليات الوكيل")
+            "termux_list_workspaces" -> runTermux(activity,
+                "d=" + quote(TERMUX_HOME + "/.chatgpt-agent/workspaces") + "; if [ -d \\$d ]; then for f in \\$d/*.json; do [ -f \\"\\$f\\" ] || continue; cat \\"\\$f\\"; printf '\\n'; done; else echo 'NO_WORKSPACES'; fi",
+                null, 30, "قائمة المشاريع المحفوظة")
+            "termux_remember_workspace" -> rememberWorkspace(activity, args)
+            "termux_write_file" -> writeFile(activity, args, approve)
+            "termux_delete_path" -> deletePath(activity, args, approve)
             "termux_run_command" -> {
                 val command = args.optString("command").trim()
                 val cwd = args.optString("cwd").trim().takeIf { it.isNotBlank() }

@@ -53,24 +53,25 @@ jobs:
           SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -n 1)"
           test -x "$SDKMANAGER"
           yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;22.1.7171670"
 
       - name: Run unit tests
-        run: gradle testDebugUnitTest --stacktrace
+        run: gradle :app:testDebugUnitTest --stacktrace
 
       - name: Assemble debug APK
-        run: gradle assembleDebug --stacktrace
+        run: gradle :app:assembleDebug --stacktrace
 
       - name: Verify APK exists
         shell: bash
         run: |
-          test -s app/build/outputs/apk/debug/app-debug.apk
-          sha256sum app/build/outputs/apk/debug/app-debug.apk
+          APK="third_party/termux-app/app/build/outputs/apk/debug/termux-app_debug_universal.apk"
+          test -s "$APK"
+          sha256sum "$APK"
 
       - name: Upload installable APK
         uses: actions/upload-artifact@v4
         with:
-          name: chatgpt-termux-integration-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: termux-chatgpt-unified-debug-apk
+          path: third_party/termux-app/app/build/outputs/apk/debug/termux-app_debug_universal.apk
           if-no-files-found: error
           retention-days: 14

@@ -23,7 +23,7 @@ internal object CodexToolRuntime {
     }
 
     private fun function(name: String, description: String, schema: JSONObject) =
-        JSONObject().put("type", "function").put("name", name).put("description", description).put("parameters", schema).put("strict", true)
+        JSONObject().put("type", "function").put("name", name).put("description", description).put("parameters", schema).put("strict", false)
 
     fun execute(activity: Activity, name: String, args: JSONObject, approve: (String) -> Boolean): String {
         return when (name) {

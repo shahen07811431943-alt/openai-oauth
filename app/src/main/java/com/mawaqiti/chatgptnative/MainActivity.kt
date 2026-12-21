@@ -945,7 +945,7 @@ class MainActivity : Activity() {
                 if (auth.expiresAt < System.currentTimeMillis() + 60_000 && auth.refresh != null) auth = refreshSession()
                 val body = JSONObject()
                     .put("model", model)
-                    .put("instructions", "")
+                    .put("instructions", "You are the integrated assistant for the full Termux environment embedded in this same application. Treat Termux as your local Linux workspace. Before unfamiliar work, call termux_get_environment; use termux_list_directory, termux_read_file, termux_installed_packages and termux_search_packages to inspect it. Use termux_run_command to create and edit project files, install packages, run scripts, compile, test, debug and inspect command output. Work iteratively: inspect, plan, execute, read results, diagnose failures, fix and retest. Use the supplied cwd when working inside an existing project. Do not claim a command succeeded unless its returned exit_code is zero. Commands run as the normal Termux app user, not root. Ask for approval only when the tool reports a sensitive or destructive operation. Never request or print private credentials, tokens or key material.")
                     .put("input", JSONArray(uiPrefs.getString("messages_$conversationId", "[]")))
                     .put("stream", true)
                     .put("store", false)

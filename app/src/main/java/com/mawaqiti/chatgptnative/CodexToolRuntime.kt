@@ -36,7 +36,7 @@ internal object CodexToolRuntime {
     private fun fn(n: String, d: String, p: JSONObject) = JSONObject()
         .put("type", "function").put("name", n).put("description", d).put("parameters", p).put("strict", false)
 
-    fun execute(activity: Activity, name: String, args: JSONObject, approve: (String) -> Boolean): String = try {
+    fun execute(activity: Activity, name: String, args: JSONObject, approve: (String) -> Boolean): String {\n        return try {
         when (name) {
             "get_device_info" -> JSONObject().put("manufacturer", Build.MANUFACTURER).put("model", Build.MODEL)
                 .put("android_release", Build.VERSION.RELEASE).put("sdk", Build.VERSION.SDK_INT).put("app_package", activity.packageName).toString()
@@ -75,7 +75,7 @@ internal object CodexToolRuntime {
                 } else runTermux(activity, command, cwd, timeout, "تنفيذ أمر Termux")
             }
             "termux_list_directory" -> {
-                val path = args.optString("path").trim().ifBlank { "$" + "HOME" }
+                val path = args.optString("path").trim().ifBlank { "/data/data/com.termux/files/home" }
                 if (!workspacePath(path)) return error("المسار خارج Termux home أو shared storage.")
                 runTermux(activity, "ls -la -- @@{quote(path)}", null, 30, "عرض مجلد Termux")
             }

@@ -847,7 +847,7 @@ class MainActivity : Activity() {
                         chat.text = if (currentText.contains(loadingMarker)) {
                             currentText.replaceFirst(loadingMarker, answer)
                         } else {
-                            currentText + "\\n\\nالمساعد • $model:\\n$answer"
+                            currentText + "\n\nالمساعد • $model:\n$answer"
                         }
                         status.text = "تم الرد بنجاح • HTTP 200 • ${answer.length} حرفاً"
                         saveChat()

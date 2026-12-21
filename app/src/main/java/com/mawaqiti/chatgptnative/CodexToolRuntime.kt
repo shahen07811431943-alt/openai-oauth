@@ -153,8 +153,8 @@ internal object CodexToolRuntime {
     private fun startJob(a: Activity, command: String, cwd: String): String {
         val id = UUID.randomUUID().toString().replace("-", "")
         val dir = JOBS_HOME + "/" + id
-        val runner = "cd -- \\"\$1\\" || { printf '125\\n' > \\"\$2/exit_code\\"; exit 0; }; TARGET=\$(pwd -P); " +
-            workspaceCase() + "; ( eval \\"\$3\\" ); rc=\$?; printf '%s\\n' \\"\$rc\\" > \\"\$2/exit_code\\""
+        val runner = "cd -- \"\$1\" || { printf '125\\n' > \"\$2/exit_code\"; exit 0; }; TARGET=\$(pwd -P); " +
+            workspaceCase() + "; ( eval \"\$3\" ); rc=\$?; printf '%s\\n' \"\$rc\" > \"\$2/exit_code\""
         val launch = "mkdir -p " + quote(dir) + " && { nohup bash -c " + quote(runner) + " _ " + quote(cwd) + " " + quote(dir) + " " + quote(command) +
             " > " + quote(dir + "/output.log") + " 2>&1 < /dev/null & p=\$!; printf '%s\\n' \"\$p\" > " + quote(dir + "/pid") + "; printf '%s' \"\$p\"; }"
         val result = TermuxAgentBridge.run(a, launch, null, 25)

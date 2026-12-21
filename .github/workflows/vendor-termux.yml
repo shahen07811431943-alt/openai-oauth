@@ -1,0 +1,41 @@
+name: Vendor complete Termux source
+on:
+  push:
+    branches:
+      - integration/termux-chatgpt
+    paths:
+      - .github/workflows/vendor-termux.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  vendor:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout integration branch
+        uses: actions/checkout@v4
+        with:
+          ref: integration/termux-chatgpt
+          fetch-depth: 0
+          submodules: recursive
+      - name: Import complete upstream source
+        env:
+          TERMUX_SHA: 5b657c6adf4304e5198951ce815fe0205dcac29c
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -f .gitmodules ]; then
+            git config -f .gitmodules --remove-section 'submodule.third_party/termux-app' || true
+            git add .gitmodules
+            if [ ! -s .gitmodules ]; then git rm -f .gitmodules; fi
+          fi
+          git rm -f third_party/termux-app || true
+          git remote add termux-upstream https://github.com/termux/termux-app.git
+          git fetch --no-tags termux-upstream "$TERMUX_SHA"
+          git subtree add --prefix=third_party/termux-app termux-upstream "$TERMUX_SHA" --squash
+          test -f third_party/termux-app/app/src/main/java/com/termux/app/TermuxActivity.java
+          test -f third_party/termux-app/terminal-emulator/src/main/java/com/termux/terminal/TerminalEmulator.java
+          echo "Vendored Termux source at $TERMUX_SHA"
+          git push origin HEAD:integration/termux-chatgpt

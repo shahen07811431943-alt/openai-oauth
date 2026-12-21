@@ -58,7 +58,7 @@ internal object CodexToolRuntime {
             }
             "open_app" -> {
                 val pkg = args.optString("package_name").trim()
-                if (!pkg.matches(Regex("[A-Za-z0-9_]+(\\\\.[A-Za-z0-9_]+)+"))) return error("Invalid package name.")
+                if (!pkg.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))) return error("Invalid package name.")
                 val launch = activity.packageManager.getLaunchIntentForPackage(pkg) ?: return error("No launchable app found.")
                 if (!approve("السماح بفتح التطبيق؟\\n$pkg")) return error("User declined the action.")
                 activity.startActivity(launch); JSONObject().put("opened", true).put("package_name", pkg).toString()
@@ -70,26 +70,26 @@ internal object CodexToolRuntime {
                 val command = args.optString("command").trim()
                 val cwd = args.optString("cwd").trim().takeIf { it.isNotBlank() }
                 val timeout = args.optInt("timeout_seconds", 90).coerceIn(1, 180)
-                if (risky(command) && !approve("الأمر قد يكون مدمراً أو يصل إلى بيانات حساسة أو ينقل بيانات إلى الخارج. هل تسمح؟\\n\\n@@{command.take(1600)}")) {
+                if (risky(command) && !approve("الأمر قد يكون مدمراً أو يصل إلى بيانات حساسة أو ينقل بيانات إلى الخارج. هل تسمح؟\\n\\n${command.take(1600)}")) {
                     error("User declined the command.")
                 } else runTermux(activity, command, cwd, timeout, "تنفيذ أمر Termux")
             }
             "termux_list_directory" -> {
                 val path = args.optString("path").trim().ifBlank { "/data/data/com.termux/files/home" }
                 if (!workspacePath(path)) return error("المسار خارج Termux home أو shared storage.")
-                runTermux(activity, "ls -la -- @@{quote(path)}", null, 30, "عرض مجلد Termux")
+                runTermux(activity, "ls -la -- ${quote(path)}", null, 30, "عرض مجلد Termux")
             }
             "termux_read_file" -> {
                 val path = args.optString("path").trim()
                 if (!workspacePath(path)) return error("قراءة الملفات متاحة داخل Termux home أو shared storage فقط.")
                 if (sensitive(path) && !approve("الملف قد يحتوي مفاتيح أو بيانات دخول. هل تسمح بقراءته؟\\n$path")) error("User declined sensitive file access.")
-                else runTermux(activity, "cat -- @@{quote(path)}", null, 45, "قراءة ملف Termux")
+                else runTermux(activity, "cat -- ${quote(path)}", null, 45, "قراءة ملف Termux")
             }
             "termux_installed_packages" -> runTermux(activity, "dpkg-query -W 2>/dev/null | head -n 300", null, 45, "قائمة حزم Termux")
             "termux_search_packages" -> {
                 val q = args.optString("query").trim()
                 if (q.isBlank()) return error("Search query is required.")
-                runTermux(activity, "apt-cache search -- @@{quote(q)} | head -n 100", null, 60, "البحث عن حزم Termux")
+                runTermux(activity, "apt-cache search -- ${quote(q)} | head -n 100", null, 60, "البحث عن حزم Termux")
             }
             else -> error("Tool not available: $name")
         }

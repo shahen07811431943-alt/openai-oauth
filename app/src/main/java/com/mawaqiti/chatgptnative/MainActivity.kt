@@ -297,7 +297,7 @@ class MainActivity : Activity() {
                         }
                         runOnUiThread { result.text = summary }
                     } catch (e: Exception) {
-                        runOnUiThread { result.text = "تعذر استعراض المستودع: \${safeError(e)}" }
+                        runOnUiThread { result.text = "تعذر استعراض المستودع: ${safeError(e)}" }
                     }
                 }
             }
@@ -408,7 +408,7 @@ class MainActivity : Activity() {
                     attachedContext = content
                     Toast.makeText(this, "تم إرفاق محتوى الملف بالمحادثة.", Toast.LENGTH_SHORT).show()
                 } catch (e: Exception) {
-                    Toast.makeText(this, "تعذر إرفاق الملف: \${safeError(e)}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "تعذر إرفاق الملف: ${safeError(e)}", Toast.LENGTH_LONG).show()
                 }
             }
             SPEECH_REQUEST -> {

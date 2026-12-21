@@ -70,6 +70,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         activeConversationId = uiPrefs.getString("active_conversation", "default") ?: "default"
+        selectedModel = uiPrefs.getString("selected_model", null)
         speechTts = TextToSpeech(this) { result -> if (result == TextToSpeech.SUCCESS) speechTts?.language = Locale.getDefault() }
         buildUi()
         session = store.read()
@@ -334,6 +335,7 @@ class MainActivity : Activity() {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 selectedModel = models.getOrNull(position)
+                selectedModel?.let { uiPrefs.edit().putString("selected_model", it).apply() }
             }
         }
         account.addView(modelSpinner, LinearLayout.LayoutParams(-1, dp(48)))
@@ -673,6 +675,10 @@ class MainActivity : Activity() {
         if (text.isEmpty()) { prompt.error = "اكتب رسالة أولاً"; return }
         if (models.isEmpty()) { status.text = "سجّل الدخول وحمّل النماذج من الإعدادات أولاً"; return }
         val model = selectedModel?.takeIf { models.contains(it) } ?: models.first()
+        val conversationId = activeConversationId
+        val history = try { JSONArray(uiPrefs.getString("messages_$conversationId", "[]")) } catch (_: Exception) { JSONArray() }
+        history.put(JSONObject().put("role", "user").put("content", text))
+        uiPrefs.edit().putString("messages_$conversationId", history.toString()).apply()
         chat.append("\n\nأنت:\n$text\n\nالمساعد • $model:\nجارٍ إرسال الطلب واستقبال الرد...")
         recordTask("إرسال إلى $model: ${text.take(45)}", "قيد التنفيذ")
         saveChat()
@@ -685,7 +691,7 @@ class MainActivity : Activity() {
                 val body = JSONObject()
                     .put("model", model)
                     .put("instructions", "")
-                    .put("input", JSONArray().put(JSONObject().put("role", "user").put("content", JSONArray().put(JSONObject().put("type", "input_text").put("text", text)))))
+                    .put("input", JSONArray(uiPrefs.getString("messages_$conversationId", "[]")))
                     .put("stream", true)
                     .put("store", false)
                 // Keep the existing Responses-Lite compatibility defaults unchanged.
@@ -705,6 +711,9 @@ class MainActivity : Activity() {
                     val current = chat.text.toString().replace("جارٍ إرسال الطلب واستقبال الرد...", answer)
                     chat.text = current
                     lastAnswer = answer
+                    val completedHistory = try { JSONArray(uiPrefs.getString("messages_$conversationId", "[]")) } catch (_: Exception) { JSONArray() }
+                    completedHistory.put(JSONObject().put("role", "assistant").put("content", answer))
+                    uiPrefs.edit().putString("messages_$conversationId", completedHistory.toString()).apply()
                     recordTask("اكتمل الطلب إلى $model", "نجاح • HTTP 200 • ${answer.length} حرفاً")
                     status.text = "تم الرد بنجاح • HTTP 200 • ${answer.length} حرفاً"
                     saveChat()

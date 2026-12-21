@@ -6,7 +6,11 @@ import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.*
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.content.res.ColorStateList
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -37,6 +41,19 @@ class MainActivity : Activity() {
     private lateinit var sendButton: Button
     private lateinit var loginButton: Button
     private val models = mutableListOf<String>()
+    private lateinit var screenHost: FrameLayout
+    private lateinit var shell: LinearLayout
+    private lateinit var drawer: LinearLayout
+    private lateinit var chatScreen: LinearLayout
+    private lateinit var chatScroll: ScrollView
+    private var currentScreen = "chat"
+    private val uiPrefs by lazy { getSharedPreferences("assistant_ui", MODE_PRIVATE) }
+    private val C_BG = Color.rgb(12, 18, 30)
+    private val C_PANEL = Color.rgb(23, 32, 48)
+    private val C_CARD = Color.rgb(30, 41, 59)
+    private val C_ACCENT = Color.rgb(45, 125, 246)
+    private val C_TEXT = Color.rgb(241, 245, 249)
+    private val C_MUTED = Color.rgb(160, 174, 192)
     private val liteModels = mutableSetOf<String>()
     private var session: Session? = null
     private val store by lazy { SecureSessionStore(this) }
@@ -55,42 +72,210 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+    private fun rounded(color: Int, radius: Int = 18): GradientDrawable =
+        GradientDrawable().apply { setColor(color); cornerRadius = dp(radius).toFloat() }
+    private fun label(text: String, size: Float = 14f, color: Int = C_TEXT, bold: Boolean = false): TextView =
+        TextView(this).apply {
+            this.text = text; textSize = size; setTextColor(color)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(2), dp(5), dp(2), dp(5))
+        }
+    private fun button(text: String, onClick: () -> Unit, primary: Boolean = false): Button =
+        Button(this).apply {
+            this.text = text; isAllCaps = false; textSize = 13f
+            setTextColor(if (primary) Color.WHITE else C_TEXT)
+            background = rounded(if (primary) C_ACCENT else C_CARD, 14)
+            setOnClickListener { onClick() }
+        }
+    private fun sectionTitle(text: String): TextView = label(text, 18f, C_TEXT, true).apply {
+        setPadding(0, dp(14), 0, dp(8))
+    }
+
     private fun buildUi() {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(20, 24, 20, 16)
-            setBackgroundColor(Color.rgb(16, 24, 39))
+        val frame = FrameLayout(this).apply { setBackgroundColor(C_BG) }
+        shell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(C_BG) }
+        val toolbar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(8)); setBackgroundColor(C_BG)
         }
-        fun label(text: String, size: Float, color: Int = Color.WHITE): TextView =
-            TextView(this).apply { this.text = text; textSize = size; setTextColor(color); setPadding(0, 8, 0, 8) }
-        root.addView(label("مساعد ChatGPT", 25f))
-        root.addView(label("تسجيل دخول OAuth • اكتشاف النماذج • اختبار الرد", 13f, Color.LTGRAY))
-        status = label("جارٍ التهيئة...", 14f, Color.rgb(147, 197, 253))
-        root.addView(status)
-        loginButton = Button(this).apply { text = "تسجيل الدخول بحساب ChatGPT"; setOnClickListener { beginLogin() } }
-        root.addView(loginButton)
-        root.addView(label("النموذج المتاح في حسابك", 15f))
-        modelSpinner = Spinner(this)
-        root.addView(modelSpinner)
-        val refresh = Button(this).apply { text = "تحديث قائمة النماذج"; setOnClickListener { loadModels() } }
-        root.addView(refresh)
-        root.addView(label("المحادثة / نتيجة الفحص", 16f))
-        chat = label("بعد الاتصال اختر نموذجاً وأرسل رسالة اختبار.", 14f)
-        chat.setTextColor(Color.WHITE)
-        val scroll = ScrollView(this).apply { addView(chat) }
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        val menu = button("☰", { toggleDrawer() })
+        toolbar.addView(menu, LinearLayout.LayoutParams(dp(48), dp(46)))
+        val titleBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
+        titleBox.addView(label("مساعد ChatGPT", 18f, C_TEXT, true))
+        titleBox.addView(label("مساحة عملك الذكية", 11f, C_MUTED))
+        toolbar.addView(titleBox, LinearLayout.LayoutParams(0, -2, 1f))
+        toolbar.addView(button("⚙", { showScreen("settings") }))
+        shell.addView(toolbar)
+        status = label("جارٍ التهيئة...", 12f, Color.rgb(147, 197, 253)).apply {
+            setPadding(dp(16), dp(7), dp(16), dp(7)); background = rounded(C_PANEL, 12)
+        }
+        shell.addView(status, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), 0, dp(12), dp(8)) })
+        screenHost = FrameLayout(this)
+        shell.addView(screenHost, LinearLayout.LayoutParams(-1, 0, 1f))
+        shell.addView(buildBottomNav())
+        frame.addView(shell, FrameLayout.LayoutParams(-1, -1))
+        drawer = buildDrawer()
+        drawer.visibility = View.GONE
+        frame.addView(drawer, FrameLayout.LayoutParams(dp(292), -1, Gravity.START))
+        setContentView(frame)
+        chatScreen = buildChatScreen()
+        showScreen("chat")
+    }
+
+    private fun buildChatScreen(): LinearLayout {
+        val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(4), dp(14), dp(8)) }
+        val welcome = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(8), dp(18), dp(8), dp(18))
+        }
+        welcome.addView(label("✦", 32f, Color.rgb(105, 166, 255), true).apply { gravity = Gravity.CENTER })
+        welcome.addView(label("كيف أستطيع مساعدتك؟", 21f, C_TEXT, true).apply { gravity = Gravity.CENTER })
+        welcome.addView(label("أرسل طلبك وسأساعدك باستخدام اتصال Codex الحالي", 12f, C_MUTED).apply { gravity = Gravity.CENTER })
+        page.addView(welcome)
+        chat = label("ابدأ محادثة جديدة بكتابة رسالتك في الأسفل.", 14f, C_TEXT)
+        chat.setPadding(dp(12), dp(12), dp(12), dp(12))
+        chatScroll = ScrollView(this).apply { isFillViewport = true; addView(chat) }
+        chatScroll.background = rounded(C_PANEL, 18)
+        page.addView(chatScroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        val composer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = rounded(C_CARD, 20)
+        }
         prompt = EditText(this).apply {
-            hint = "اكتب رسالة للنموذج..."
-            setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
-            setBackgroundColor(Color.rgb(31, 41, 55))
+            hint = "اكتب رسالتك إلى المساعد..."
+            setTextColor(C_TEXT); setHintTextColor(C_MUTED); textSize = 15f
+            setBackgroundColor(Color.TRANSPARENT); minLines = 1; maxLines = 5
+            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
         }
-        root.addView(prompt)
-        sendButton = Button(this).apply {
-            text = "إرسال الطلب وفحص الرد"
-            setOnClickListener { sendMessage() }
+        composer.addView(prompt, LinearLayout.LayoutParams(-1, -2))
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        actions.addView(button("＋", { Toast.makeText(this, "إرفاق الملفات قيد الدمج", Toast.LENGTH_SHORT).show() }))
+        actions.addView(button("🎙", { Toast.makeText(this, "الصوت سيُفعّل بعد دمج خدمة التسجيل والتوليد", Toast.LENGTH_SHORT).show() }))
+        actions.addView(label("يُرسل إلى نموذج Codex المحدد من الإعدادات", 10f, C_MUTED), LinearLayout.LayoutParams(0, -2, 1f))
+        sendButton = button("إرسال  ↑", { sendMessage() }, true)
+        actions.addView(sendButton)
+        composer.addView(actions)
+        val lp = LinearLayout.LayoutParams(-1, -2); lp.topMargin = dp(10)
+        page.addView(composer, lp)
+        restoreChat()
+        return page
+    }
+
+    private fun buildBottomNav(): LinearLayout {
+        val nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
+            setPadding(dp(4), dp(5), dp(4), dp(7)); setBackgroundColor(C_PANEL)
         }
-        root.addView(sendButton)
-        setContentView(root)
+        listOf("chat" to "محادثة", "tasks" to "مهام", "projects" to "مشاريع", "tools" to "أدوات", "settings" to "ضبط").forEach { (key, title) ->
+            val b = TextView(this).apply {
+                text = title; textSize = 11f; gravity = Gravity.CENTER
+                setTextColor(if (currentScreen == key) Color.rgb(116, 174, 255) else C_MUTED)
+                setPadding(dp(3), dp(10), dp(3), dp(10))
+                setOnClickListener { showScreen(key) }
+            }
+            nav.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        return nav
+    }
+
+    private fun buildDrawer(): LinearLayout {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(28), dp(14), dp(18))
+            setBackgroundColor(C_PANEL); elevation = dp(18).toFloat()
+        }
+        panel.addView(label("مساعد ChatGPT", 21f, C_TEXT, true))
+        panel.addView(label("قائمة مساحة العمل", 12f, C_MUTED))
+        panel.addView(button("＋  محادثة جديدة", {
+            chat.text = "محادثة جديدة"; prompt.setText(""); showScreen("chat"); toggleDrawer()
+        }, true), LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(18); bottomMargin = dp(12) })
+        val entries = listOf(
+            "chat" to "◉   المحادثات", "tasks" to "✓   المهام والعمليات",
+            "tools" to "⚒   الأدوات المتصلة", "projects" to "▣   المشاريع والمستودعات",
+            "files" to "▤   الملفات والمرفقات", "settings" to "⚙   الإعدادات"
+        )
+        entries.forEach { (key, text) ->
+            panel.addView(button(text, { showScreen(key); toggleDrawer() }), LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(3) })
+        }
+        val spacer = View(this); panel.addView(spacer, LinearLayout.LayoutParams(1, 0, 1f))
+        panel.addView(label("الاتصال بالحساب والنماذج موجود داخل الإعدادات.", 11f, C_MUTED))
+        return panel
+    }
+
+    private fun toggleDrawer() { drawer.visibility = if (drawer.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
+
+    private fun showScreen(key: String) {
+        currentScreen = key
+        screenHost.removeAllViews()
+        val view = when (key) {
+            "chat" -> chatScreen
+            "settings" -> buildSettingsScreen()
+            "tasks" -> infoScreen("المهام والعمليات", "ستظهر هنا المهام التي ينفذها الوكيل، وحالتها وسجل خطواتها ونتائجها. لن نعرض تقدماً وهمياً؛ يلزم ربط منفّذ الأدوات أولاً.")
+            "tools" -> infoScreen("الأدوات المتصلة", "اتصال Codex وتحديد النماذج يعملان عبر المنظومة الحالية. أدوات GitHub والملفات وتنفيذ الأوامر تحتاج إلى دمج منفصل قبل إظهارها كأدوات فعالة.")
+            "projects" -> infoScreen("المشاريع والمستودعات", "ستكون هنا المشاريع والفروع وعمليات البناء وملفات APK بعد ربط واجهة GitHub.")
+            else -> infoScreen("الملفات والمرفقات", "ستظهر هنا الملفات التي ترفعها والملفات والتقارير التي ينشئها المساعد بعد دمج إدارة الملفات.")
+        }
+        screenHost.addView(view, FrameLayout.LayoutParams(-1, -1))
+        shell.removeViewAt(shell.childCount - 1)
+        shell.addView(buildBottomNav())
+    }
+
+    private fun infoScreen(title: String, description: String): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(18), dp(20), dp(18)) }
+        box.addView(sectionTitle(title))
+        val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(16)); background = rounded(C_PANEL) }
+        card.addView(label(description, 14f, C_TEXT))
+        box.addView(card)
+        return box
+    }
+
+    private fun buildSettingsScreen(): View {
+        val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(8), dp(16), dp(20)) }
+        val scroll = ScrollView(this)
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(sectionTitle("الإعدادات"))
+        body.addView(label("الحساب والاتصال", 15f, Color.rgb(116, 174, 255), true))
+        val account = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(12), dp(14), dp(12)); background = rounded(C_PANEL) }
+        account.addView(label(if (session == null) "غير مسجل الدخول" else "حساب ChatGPT متصل أو محفوظ", 15f, C_TEXT, true))
+        account.addView(label("تسجيل الدخول يستخدم نفس OAuth الحالي دون تغيير مساره أو بياناته.", 11f, C_MUTED))
+        loginButton = button("تسجيل الدخول بحساب ChatGPT", { beginLogin() }, true)
+        account.addView(loginButton, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(10) })
+        account.addView(label("النماذج المتاحة في حسابك", 14f, C_TEXT, true))
+        modelSpinner = Spinner(this)
+        modelSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, if (models.isEmpty()) listOf("سجّل الدخول لتحميل النماذج") else models)
+        account.addView(modelSpinner, LinearLayout.LayoutParams(-1, dp(48)))
+        account.addView(button("تحديث قائمة النماذج", { loadModels() }), LinearLayout.LayoutParams(-1, dp(46)))
+        account.addView(button("تسجيل الخروج", { logout() }), LinearLayout.LayoutParams(-1, dp(46)))
+        body.addView(account)
+        body.addView(sectionTitle("المظهر واللغة"))
+        body.addView(settingsCard("اللغة", "العربية — دعم الإنجليزية ضمن خطة الواجهة"))
+        body.addView(settingsCard("المظهر", "واجهة داكنة حالياً؛ إعداد التبديل الفعلي سيضاف مع دعم الثيم"))
+        body.addView(sectionTitle("الصوت والخصوصية"))
+        body.addView(settingsCard("الصوت", "أزرار الصوت ظاهرة في المحادثة، والتسجيل والرد الصوتي يحتاجان خدمة صوت متصلة"))
+        body.addView(settingsCard("الخصوصية", "جلسة OAuth محفوظة مشفرة باستخدام Android Keystore"))
+        body.addView(sectionTitle("معلومات الاتصال"))
+        body.addView(settingsCard("حالة النظام", status.text.toString()))
+        scroll.addView(body); page.addView(scroll)
+        return page
+    }
+
+    private fun settingsCard(title: String, detail: String): View =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(10))
+            background = rounded(C_PANEL); addView(label(title, 14f, C_TEXT, true)); addView(label(detail, 11f, C_MUTED))
+        }.also { /* spacing is applied by the parent layout */ }
+
+    private fun restoreChat() {
+        val saved = uiPrefs.getString("chat_text", null)
+        if (!saved.isNullOrBlank()) chat.text = saved
+    }
+    private fun saveChat() { uiPrefs.edit().putString("chat_text", chat.text.toString()).apply() }
+    private fun logout() {
+        store.clear()
+        session = null; models.clear(); liteModels.clear()
+        status.text = "تم تسجيل الخروج"
+        chat.text = "تم تسجيل الخروج من الحساب. يمكنك تسجيل الدخول مجدداً من الإعدادات."
+        saveChat()
+        showScreen("settings")
     }
 
     private fun beginLogin() {
@@ -234,9 +419,9 @@ class MainActivity : Activity() {
                 liteModels.clear()
                 for (i in 0 until array.length()) { val item = array.optJSONObject(i) ?: continue; if (item.optBoolean("use_responses_lite", false)) liteModels.add(item.optString("slug")) }
                 runOnUiThread {
-                    modelSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, models)
+                    if (::modelSpinner.isInitialized) modelSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, models)
                     status.text = "الاتصال ناجح • تم اكتشاف ${models.size} نموذجاً من حسابك"
-                    chat.text = "نجح فحص الحساب وقائمة النماذج. اختر نموذجاً وأرسل طلب اختبار."
+                    saveChat()
                 }
             } catch (e: Exception) {
                 runOnUiThread { status.text = "تعذر جلب النماذج: ${safeError(e)}" }
@@ -247,10 +432,12 @@ class MainActivity : Activity() {
     private fun sendMessage() {
         val text = prompt.text.toString().trim()
         if (text.isEmpty()) { prompt.error = "اكتب رسالة أولاً"; return }
-        if (models.isEmpty()) { status.text = "حمّل النماذج أولاً"; return }
-        val model = modelSpinner.selectedItem?.toString() ?: return
+        if (models.isEmpty()) { status.text = "سجّل الدخول وحمّل النماذج من الإعدادات أولاً"; return }
+        val model = modelSpinner.selectedItem?.toString()?.takeIf { models.contains(it) } ?: models.first()
+        chat.append("\n\nأنت:\n$text\n\nالمساعد • $model:\nجارٍ إرسال الطلب واستقبال الرد...")
+        saveChat()
+        prompt.setText("")
         sendButton.isEnabled = false
-        chat.text = "أُرسل الطلب إلى $model ...\n"
         worker.execute {
             try {
                 var auth = session ?: throw Exception("سجّل الدخول أولاً")
@@ -261,8 +448,7 @@ class MainActivity : Activity() {
                     .put("input", JSONArray().put(JSONObject().put("role", "user").put("content", JSONArray().put(JSONObject().put("type", "input_text").put("text", text)))))
                     .put("stream", true)
                     .put("store", false)
-                // Match main/packages/core/src/runtime.ts applyModelDefaults():
-                // Responses-Lite models require reasoning.context=all_turns.
+                // Keep the existing Responses-Lite compatibility defaults unchanged.
                 if (liteModels.contains(model)) {
                     body.put("reasoning", JSONObject().put("context", "all_turns"))
                     body.put("include", JSONArray().put("reasoning.encrypted_content"))
@@ -276,11 +462,18 @@ class MainActivity : Activity() {
                 if (response.first !in 200..299) throw HttpFailure(response.first, extractError(response.second, response.first))
                 val answer = parseSse(response.second)
                 runOnUiThread {
-                    chat.text = "النموذج: $model\n\nالرد:\n$answer\n\n[نجح إرسال الطلب واستلام الرد]"
-                    status.text = "اختبار ناجح • HTTP 200 • ${answer.length} حرفاً مستلماً"
+                    val current = chat.text.toString().replace("جارٍ إرسال الطلب واستقبال الرد...", answer)
+                    chat.text = current
+                    status.text = "تم الرد بنجاح • HTTP 200 • ${answer.length} حرفاً"
+                    saveChat()
+                    chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
                 }
             } catch (e: Exception) {
-                runOnUiThread { chat.text = "فشل الاختبار:\n${safeError(e)}"; status.text = "تعذر إكمال الطلب" }
+                runOnUiThread {
+                    chat.append("\nتعذر إكمال الطلب: ${safeError(e)}")
+                    status.text = "تعذر إكمال الطلب"
+                    saveChat()
+                }
             } finally { runOnUiThread { sendButton.isEnabled = true } }
         }
     }
@@ -394,6 +587,7 @@ private class SecureSessionStore(private val activity: Activity) {
         prefs.edit().putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
             .putString("data", Base64.encodeToString(encrypted, Base64.NO_WRAP)).apply()
     }
+    fun clear() { prefs.edit().remove("iv").remove("data").apply() }
     fun read(): MainActivity.Session? = try {
         val iv = Base64.decode(prefs.getString("iv", null), Base64.NO_WRAP)
         val data = Base64.decode(prefs.getString("data", null), Base64.NO_WRAP)

@@ -1004,7 +1004,23 @@ class MainActivity : Activity() {
                             JSONObject().put("_invalid_arguments", true)
                         }
                         if (args.optBoolean("_invalid_arguments")) throw Exception("تعذر تحليل معاملات الأداة: $name")
+                        if (name.startsWith("termux_")) runOnUiThread {
+                            if (activeConversationId == conversationId) status.text = "المساعد يتصل بطرفية Termux: $name"
+                        }
                         val output = CodexToolRuntime.execute(this, name, args) { message -> requestToolApproval(message) }
+                        if (name.startsWith("termux_")) {
+                            val exitMatch = Regex("EXIT_CODE=(\\d+)").find(output)
+                            val exitCode = exitMatch?.groupValues?.getOrNull(1)
+                            val liveState = when {
+                                output.contains("STATE=running") -> "Termux ما زال ينفّذ العملية؛ تتم متابعة المخرجات..."
+                                output.contains("STATE=completed") && exitCode == "0" -> "Termux أكمل العملية بنجاح • exit 0"
+                                output.contains("STATE=completed") && exitCode != null -> "Termux أنهى العملية بخطأ • exit $exitCode"
+                                output.contains("\\"timeout\\":true") -> "انتهت مهلة انتظار الرد؛ قد تستمر العملية، افحص حالتها."
+                                output.contains("\\"ok\\":false") -> "تعذر تنفيذ أمر Termux؛ جارٍ تحليل الخطأ."
+                                else -> "وصل رد من Termux • $name"
+                            }
+                            runOnUiThread { if (activeConversationId == conversationId) status.text = liveState }
+                        }
                         roundInput.put(JSONObject().put("type", "function_call")
                             .put("call_id", callId).put("name", name).put("arguments", args.toString()))
                         roundInput.put(JSONObject().put("type", "function_call_output")

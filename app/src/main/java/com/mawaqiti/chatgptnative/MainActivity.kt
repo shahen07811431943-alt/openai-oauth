@@ -439,7 +439,7 @@ class MainActivity : Activity() {
             when {
                 line.isBlank() -> consume()
                 line.startsWith("data:") -> {
-                    if (data.isNotEmpty()) data.append('\\n')
+                    if (data.isNotEmpty()) data.append('\n')
                     data.append(line.removePrefix("data:").trimStart())
                 }
             }

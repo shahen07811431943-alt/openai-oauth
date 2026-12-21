@@ -294,7 +294,7 @@ class MainActivity : Activity() {
         box.addView(label("النموذج الحالي: $model", 12f, C_TEXT, true))
         box.addView(label(if (supportsTools) "أدوات الجهاز مضافة إلى طلبات Codex لهذا النموذج. كل إجراء يغيّر حالة الجهاز يحتاج موافقتك." else "هذا النموذج غير مفعّل حالياً لاستدعاء أدوات الجهاز. اختر نموذجاً آخر من الإعدادات إذا كانت الأدوات مطلوبة.", 12f, if (supportsTools) Color.rgb(74, 190, 130) else C_MUTED))
         box.addView(sectionTitle("الأدوات التي يستطيع الوكيل استدعاءها"))
-        box.addView(label("• get_device_info — معلومات الجهاز وإصدار Android\\n• get_current_time — الوقت والمنطقة الزمنية\\n• list_launcher_apps — التطبيقات القابلة للتشغيل\\n• open_url — فتح رابط HTTPS بعد موافقتك\\n• open_app — تشغيل تطبيق بعد موافقتك", 13f, C_TEXT))
+        box.addView(label("• get_device_info — معلومات الجهاز وإصدار Android\n• get_current_time — الوقت والمنطقة الزمنية\n• list_launcher_apps — التطبيقات القابلة للتشغيل\n• open_url — فتح رابط HTTPS بعد موافقتك\n• open_app — تشغيل تطبيق بعد موافقتك", 13f, C_TEXT))
         box.addView(button("عرض التطبيقات القابلة للتشغيل", {
             try {
                 val result = JSONObject(CodexToolRuntime.execute(this, "list_launcher_apps", JSONObject()) { false })

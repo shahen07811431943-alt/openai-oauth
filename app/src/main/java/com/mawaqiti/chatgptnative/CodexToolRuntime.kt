@@ -36,7 +36,8 @@ internal object CodexToolRuntime {
     private fun fn(n: String, d: String, p: JSONObject) = JSONObject()
         .put("type", "function").put("name", n).put("description", d).put("parameters", p).put("strict", false)
 
-    fun execute(activity: Activity, name: String, args: JSONObject, approve: (String) -> Boolean): String {\n        return try {
+    fun execute(activity: Activity, name: String, args: JSONObject, approve: (String) -> Boolean): String {
+        return try {
         when (name) {
             "get_device_info" -> JSONObject().put("manufacturer", Build.MANUFACTURER).put("model", Build.MODEL)
                 .put("android_release", Build.VERSION.RELEASE).put("sdk", Build.VERSION.SDK_INT).put("app_package", activity.packageName).toString()
@@ -108,12 +109,12 @@ internal object CodexToolRuntime {
     private fun risky(command: String): Boolean {
         val c = command.lowercase()
         return listOf(
-            Regex("""(^|[;&|\\s])(rm|rmdir|shred|wipefs|mkfs|fdisk|parted|dd)([;&|\\s]|$)"""),
-            Regex("""(^|[;&|\\s])(su|sudo|reboot|shutdown|poweroff)([;&|\\s]|$)"""),
-            Regex("""chmod\\s+(-r\\s+)?777|chown\\s+-r"""),
-            Regex("""(curl|wget|nc|netcat|scp|sftp|ssh)\\s"""),
-            Regex("""(/\\.ssh/|/\\.gnupg/|\\.env|id_rsa|id_ed25519|credentials|password|secret|token)"""),
-            Regex("""(>\\s*/data/data/|>\\s*/system/|>\\s*/vendor/)""")
+            Regex("""(^|[;&|\s])(rm|rmdir|shred|wipefs|mkfs|fdisk|parted|dd)([;&|\s]|$)"""),
+            Regex("""(^|[;&|\s])(su|sudo|reboot|shutdown|poweroff)([;&|\s]|$)"""),
+            Regex("""chmod\s+(-r\s+)?777|chown\s+-r"""),
+            Regex("""(curl|wget|nc|netcat|scp|sftp|ssh)\s"""),
+            Regex("""(/\.ssh/|/\.gnupg/|\.env|id_rsa|id_ed25519|credentials|password|secret|token)"""),
+            Regex("""(>\s*/data/data/|>\s*/system/|>\s*/vendor/)""")
         ).any { it.containsMatchIn(c) }
     }
     private fun quote(s: String) = "'" + s.replace("'", "'\\''") + "'"

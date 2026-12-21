@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 /** Android and integrated Termux tools. Termux commands run as the normal app user, never as root. */
 internal object CodexToolRuntime {
@@ -68,7 +69,7 @@ internal object CodexToolRuntime {
                 activity.startActivity(launch); JSONObject().put("opened", true).put("package_name", pkg).toString()
             }
             "termux_get_environment" -> runTermux(activity,
-                "printf 'HOME=%s\\nPREFIX=%s\\nPATH=%s\\n' \\$HOME \\$PREFIX \\$PATH; uname -a; termux-info 2>&1 | head -n 100; for x in bash apt pkg python python3 git node npm clang make cmake ruby perl; do command -v \\$x 2>/dev/null || true; done",
+                "printf 'HOME=%s\\nPREFIX=%s\\nPATH=%s\\n' \$HOME \$PREFIX \$PATH; uname -a; termux-info 2>&1 | head -n 100; for x in bash apt pkg python python3 git node npm clang make cmake ruby perl; do command -v \$x 2>/dev/null || true; done",
                 null, 90, "فحص بيئة Termux")
             "termux_run_command" -> {
                 val command = args.optString("command").trim()
@@ -91,23 +92,23 @@ internal object CodexToolRuntime {
                 val id = validJobId(args.optString("job_id")) ?: return error("Invalid job_id.")
                 val dir = JOBS_HOME + "/" + id
                 val command = "if [ -f " + quote(dir + "/exit_code") + " ]; then printf 'STATE=completed\\nEXIT_CODE='; cat " + quote(dir + "/exit_code") +
-                    "; elif [ -f " + quote(dir + "/pid") + " ] && kill -0 \\$(cat " + quote(dir + "/pid") + ") 2>/dev/null; then printf 'STATE=running\\n'; else printf 'STATE=unknown\\n'; fi; printf '\\n--- LATEST OUTPUT ---\\n'; tail -n 100 " + quote(dir + "/output.log") + " 2>/dev/null || true"
+                    "; elif [ -f " + quote(dir + "/pid") + " ] && kill -0 \$(cat " + quote(dir + "/pid") + ") 2>/dev/null; then printf 'STATE=running\\n'; else printf 'STATE=unknown\\n'; fi; printf '\\n--- LATEST OUTPUT ---\\n'; tail -n 100 " + quote(dir + "/output.log") + " 2>/dev/null || true"
                 runTermux(activity, command, null, 25, "متابعة عملية Termux")
             }
             "termux_stop_job" -> {
                 val id = validJobId(args.optString("job_id")) ?: return error("Invalid job_id.")
                 if (!approve("هل توافق على إرسال إشارة إيقاف لعملية Termux رقم " + id + "؟")) return error("User declined stopping the job.")
                 val dir = JOBS_HOME + "/" + id
-                val command = "if [ -f " + quote(dir + "/pid") + " ]; then p=\\$(cat " + quote(dir + "/pid") + "); kill -TERM \\$p 2>/dev/null && echo STOP_SIGNAL_SENT || echo PROCESS_NOT_RUNNING; else echo JOB_NOT_FOUND; fi"
+                val command = "if [ -f " + quote(dir + "/pid") + " ]; then p=\$(cat " + quote(dir + "/pid") + "); kill -TERM \$p 2>/dev/null && echo STOP_SIGNAL_SENT || echo PROCESS_NOT_RUNNING; else echo JOB_NOT_FOUND; fi"
                 runTermux(activity, command, null, 20, "إيقاف عملية Termux")
             }
             "termux_list_directory" -> {
-                val path = args.optString("path").trim().ifBlank { "/data/data/com.termux/files/home" }
+                val path = normalizeWorkdir(args.optString("path").trim().ifBlank { TERMUX_HOME })
                 if (!workspacePath(path)) return error("المسار خارج Termux home أو shared storage.")
                 runTermux(activity, "ls -la -- ${quote(path)}", null, 30, "عرض مجلد Termux")
             }
             "termux_read_file" -> {
-                val path = args.optString("path").trim()
+                val path = normalizeWorkdir(args.optString("path").trim())
                 if (!workspacePath(path)) return error("قراءة الملفات متاحة داخل Termux home أو shared storage فقط.")
                 if (sensitive(path) && !approve("الملف قد يحتوي مفاتيح أو بيانات دخول. هل تسمح بقراءته؟\\n$path")) error("User declined sensitive file access.")
                 else runTermux(activity, "cat -- ${quote(path)}", null, 45, "قراءة ملف Termux")
@@ -126,9 +127,9 @@ internal object CodexToolRuntime {
     private fun startJob(a: Activity, command: String, cwd: String): String {
         val id = UUID.randomUUID().toString().replace("-", "")
         val dir = JOBS_HOME + "/" + id
-        val runner = "cd \"\$1\" || { printf '125\\n' > \"\$2/exit_code\"; exit 0; }; eval \"\$3\"; rc=\\$?; printf '%s\\n' \"\\$rc\" > \"\$2/exit_code\""
+        val runner = "cd \"\$1\" || { printf '125\\n' > \"\$2/exit_code\"; exit 0; }; eval \"\$3\"; rc=\$?; printf '%s\\n' \"\$rc\" > \"\$2/exit_code\""
         val launch = "mkdir -p " + quote(dir) + " && { nohup bash -c " + quote(runner) + " _ " + quote(cwd) + " " + quote(dir) + " " + quote(command) +
-            " > " + quote(dir + "/output.log") + " 2>&1 < /dev/null & p=\\$!; printf '%s\\n' \"\\$p\" > " + quote(dir + "/pid") + "; printf '%s' \"\\$p\"; }"
+            " > " + quote(dir + "/output.log") + " 2>&1 < /dev/null & p=\$!; printf '%s\\n' \"\$p\" > " + quote(dir + "/pid") + "; printf '%s' \"\$p\"; }"
         val result = TermuxAgentBridge.run(a, launch, null, 25)
         if (!result.optBoolean("ok")) return result.put("job_id", id).toString()
         return JSONObject().put("ok", true).put("job_id", id).put("pid", result.optString("stdout").trim())

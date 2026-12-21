@@ -62,6 +62,7 @@ class MainActivity : Activity() {
     private val liteModels = mutableSetOf<String>()
     private var session: Session? = null
     private val store by lazy { SecureSessionStore(this) }
+    private val githubStore by lazy { GitHubTokenStore(this) }
     private var activeConversationId = "default"
     private var attachedContext = ""
     private var lastAnswer = ""
@@ -263,7 +264,15 @@ class MainActivity : Activity() {
     private fun projectsScreen(): View {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
         box.addView(sectionTitle("مشاريع GitHub"))
-        box.addView(label("استعراض المستودعات العامة وفروعها مباشرة من GitHub. المستودعات الخاصة تحتاج إلى مصادقة GitHub منفصلة لم نفعّلها بعد.", 12f, C_MUTED))
+        box.addView(label("اربط GitHub برمز وصول شخصي محدود الصلاحيات (Metadata: Read-only وContents: Read-only). يُحفظ الرمز مشفراً داخل Android Keystore.", 12f, C_MUTED))
+        val tokenInput = EditText(this).apply { hint = if (githubStore.read() == null) "رمز GitHub الشخصي (اختياري)" else "يوجد رمز محفوظ — أدخل رمزاً جديداً للاستبدال"; inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD; setTextColor(C_TEXT); setHintTextColor(C_MUTED) }
+        box.addView(tokenInput)
+        box.addView(button("حفظ رمز GitHub بشكل مشفر", {
+            val token = tokenInput.text.toString().trim()
+            if (token.isBlank()) Toast.makeText(this, "أدخل رمز GitHub أولاً.", Toast.LENGTH_SHORT).show()
+            else { githubStore.write(token); tokenInput.setText(""); tokenInput.hint = "تم حفظ الرمز بشكل مشفر"; Toast.makeText(this, "تم حفظ رمز GitHub محلياً.", Toast.LENGTH_SHORT).show() }
+        }))
+        box.addView(button("إزالة رمز GitHub", { githubStore.clear(); tokenInput.setText(""); tokenInput.hint = "لا يوجد رمز محفوظ" }))
         val owner = EditText(this).apply { hint = "اسم المستخدم أو المنظمة"; setSingleLine(true); setTextColor(C_TEXT); setHintTextColor(C_MUTED) }
         val repo = EditText(this).apply { hint = "اسم المستودع"; setSingleLine(true); setTextColor(C_TEXT); setHintTextColor(C_MUTED) }
         box.addView(owner)
@@ -278,16 +287,8 @@ class MainActivity : Activity() {
                 result.text = "جارٍ الاتصال بـ GitHub..."
                 worker.execute {
                     try {
-                        val info = requestJson("https://api.github.com/repos/$o/$r", "GET", null, null,
-                            mapOf("Accept" to "application/vnd.github+json", "X-GitHub-Api-Version" to "2022-11-28"))
-                        val branchConn = (URL("https://api.github.com/repos/$o/$r/branches?per_page=100").openConnection() as HttpsURLConnection)
-                        branchConn.setRequestProperty("Accept", "application/vnd.github+json")
-                        branchConn.setRequestProperty("User-Agent", "ChatGPTNativeAndroid")
-                        val branchCode = branchConn.responseCode
-                        val branchText = (if (branchCode in 200..299) branchConn.inputStream else branchConn.errorStream)?.bufferedReader()?.use { it.readText() } ?: "[]"
-                        branchConn.disconnect()
-                        if (branchCode !in 200..299) throw Exception("GitHub branches HTTP $branchCode")
-                        val branchesJson = JSONArray(branchText)
+                        val info = githubGet("https://api.github.com/repos/$o/$r")
+                        val branchesJson = JSONArray(githubGetRaw("https://api.github.com/repos/$o/$r/branches?per_page=100"))
                         val names = (0 until branchesJson.length()).mapNotNull { branchesJson.optJSONObject(it)?.optString("name")?.takeIf { n -> n.isNotBlank() } }
                         val summary = buildString {
                             append(info.optString("full_name"))
@@ -307,6 +308,28 @@ class MainActivity : Activity() {
         scroll.addView(result)
         box.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         return box
+    }
+
+    private fun githubGet(url: String): JSONObject = JSONObject(githubGetRaw(url))
+
+    private fun githubGetRaw(url: String): String {
+        val conn = (URL(url).openConnection() as HttpsURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 20000
+            readTimeout = 30000
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            setRequestProperty("User-Agent", "ChatGPTNativeAndroid")
+            githubStore.read()?.let { setRequestProperty("Authorization", "Bearer $it") }
+        }
+        val code = conn.responseCode
+        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+        conn.disconnect()
+        if (code !in 200..299) {
+            val detail = try { JSONObject(body).optString("message") } catch (_: Exception) { "HTTP $code" }
+            throw Exception("GitHub: $detail")
+        }
+        return body
     }
 
     private fun infoScreen(title: String, description: String): View {
@@ -827,6 +850,43 @@ class MainActivity : Activity() {
         const val CODEX_BASE = "https://chatgpt.com/backend-api/codex"
         const val FALLBACK_VERSION = "0.144.1"
     }
+}
+
+private class GitHubTokenStore(private val activity: Activity) {
+    private val prefs = activity.getSharedPreferences("github_secure", Activity.MODE_PRIVATE)
+    private val alias = "github_personal_access_token_key"
+
+    private fun key(): SecretKey {
+        val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getKey(alias, null) as? SecretKey
+        if (existing != null) return existing
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(true).build())
+        return generator.generateKey()
+    }
+
+    fun write(token: String) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val encrypted = cipher.doFinal(token.toByteArray(StandardCharsets.UTF_8))
+        prefs.edit()
+            .putString("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .putString("data", Base64.encodeToString(encrypted, Base64.NO_WRAP))
+            .apply()
+    }
+
+    fun read(): String? = try {
+        val iv = Base64.decode(prefs.getString("iv", null), Base64.NO_WRAP)
+        val data = Base64.decode(prefs.getString("data", null), Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
+        String(cipher.doFinal(data), StandardCharsets.UTF_8).takeIf { it.isNotBlank() }
+    } catch (_: Exception) { null }
+
+    fun clear() { prefs.edit().remove("iv").remove("data").apply() }
 }
 
 private class SecureSessionStore(private val activity: Activity) {

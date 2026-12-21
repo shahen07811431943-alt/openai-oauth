@@ -61,6 +61,7 @@ class MainActivity : Activity() {
     private val liteModels = mutableSetOf<String>()
     private var session: Session? = null
     private val store by lazy { SecureSessionStore(this) }
+    private var activeConversationId = "default"
     private var attachedContext = ""
     private var lastAnswer = ""
     private var speechTts: TextToSpeech? = null
@@ -346,7 +347,7 @@ class MainActivity : Activity() {
         body.addView(settingsCard("اللغة", "العربية — دعم الإنجليزية ضمن خطة الواجهة"))
         body.addView(settingsCard("المظهر", "واجهة داكنة حالياً؛ إعداد التبديل الفعلي سيضاف مع دعم الثيم"))
         body.addView(sectionTitle("الصوت والخصوصية"))
-        body.addView(settingsCard("الصوت", "أزرار الصوت ظاهرة في المحادثة، والتسجيل والرد الصوتي يحتاجان خدمة صوت متصلة"))
+        body.addView(settingsCard("الصوت", "الإملاء الصوتي وقراءة الرد يستخدمان خدمات Android المتاحة على الجهاز"))
         body.addView(settingsCard("الخصوصية", "جلسة OAuth محفوظة مشفرة باستخدام Android Keystore"))
         body.addView(sectionTitle("معلومات الاتصال"))
         body.addView(settingsCard("حالة النظام", status.text.toString()))

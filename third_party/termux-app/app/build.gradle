@@ -146,6 +146,12 @@ dependencies {
     testImplementation "org.robolectric:robolectric:4.14.1"
 }
 
+// Guava already contains ListenableFuture; exclude the legacy standalone duplicate
+// that otherwise causes Android checkDebugDuplicateClasses to fail.
+configurations.configureEach {
+    exclude group: "com.google.guava", module: "listenablefuture"
+}
+
 task versionName {
     doLast {
         print android.defaultConfig.versionName

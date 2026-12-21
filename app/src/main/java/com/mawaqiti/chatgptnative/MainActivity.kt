@@ -337,15 +337,25 @@ class MainActivity : Activity() {
         status.text = "جارٍ فحص قدرات النموذج عبر اتصال Codex الحالي..."
         recordTask("بدء اكتشاف الأدوات السحابية • $model", "قيد التنفيذ")
         worker.execute {
-            val probes = listOf(
+            val isLite = liteModels.contains(model)
+            val probes = mutableListOf(
                 Triple("web_search", JSONObject().put("type", "web_search"),
-                    "استخدم أداة البحث على الويب للعثور على صفحة OpenAI الرسمية التي تشرح أدوات Responses API. أعد عنوان الصفحة ورابطها باختصار."),
-                Triple("code_interpreter", JSONObject().put("type", "code_interpreter").put("container", JSONObject().put("type", "auto")),
-                    "استخدم بيئة تنفيذ التعليمات البرمجية لحساب 137 × 239، ثم أعد الناتج فقط.")
+                    "استخدم أداة البحث على الويب للعثور على صفحة OpenAI الرسمية التي تشرح أدوات Responses API. أعد عنوان الصفحة ورابطها باختصار.")
             )
+            if (!isLite) {
+                probes.add(Triple("code_interpreter", JSONObject().put("type", "code_interpreter")
+                    .put("container", JSONObject().put("type", "auto")),
+                    "استخدم بيئة تنفيذ التعليمات البرمجية لحساب 137 × 239، ثم أعد الناتج فقط."))
+            }
             val results = JSONArray()
             var auth = authAtStart
             try {
+                if (isLite) {
+                    results.put(JSONObject().put("tool_type", "code_interpreter")
+                        .put("accepted", false).put("invoked", false)
+                        .put("status", "غير مدعومة عبر مسار Responses-Lite الحالي: الواجهة أعادت Unsupported tool type")
+                        .put("model", model).put("checked_at", java.time.OffsetDateTime.now().toString()))
+                }
                 for ((toolType, definition, promptText) in probes) {
                     try {
                         val body = JSONObject().put("model", model)
@@ -353,6 +363,11 @@ class MainActivity : Activity() {
                             .put("input", JSONArray().put(JSONObject().put("role", "user").put("content", promptText)))
                             .put("tools", JSONArray().put(definition)).put("tool_choice", "required")
                             .put("stream", true).put("store", false)
+                        if (isLite) {
+                            body.put("reasoning", JSONObject().put("context", "all_turns"))
+                            body.put("include", JSONArray().put("reasoning.encrypted_content"))
+                            body.put("parallel_tool_calls", false)
+                        }
                         var response = codexResponse(auth, body, 45_000)
                         if (response.first == 401) {
                             auth = refreshSession()

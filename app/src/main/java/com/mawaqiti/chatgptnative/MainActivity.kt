@@ -490,11 +490,78 @@ class MainActivity : Activity() {
     }
     private fun filesScreen(): View {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
-        box.addView(sectionTitle("الملفات والمرفقات"))
-        box.addView(button("اختيار ملف نصي وإرفاقه بالمحادثة", { chooseTextFile() }, true))
-        val preview = label(if (attachedContext.isBlank()) "لم يتم اختيار ملف بعد." else attachedContext.take(1800), 12f, C_TEXT)
-        box.addView(preview)
-        box.addView(button("إزالة المرفق الحالي", { attachedContext = ""; preview.text = "تمت إزالة المرفق." }))
+        box.addView(sectionTitle("مكتبة الملفات والمخرجات"))
+        box.addView(label("سجّل الملفات التي أنشأها الوكيل داخل مساحة Termux، ثم ابحث عنها واعرض معاينة آمنة للملفات النصية.", 12f, C_MUTED))
+        val pathInput = EditText(this).apply {
+            hint = "المسار الكامل للملف داخل Termux أو التخزين المشترك"
+            setTextColor(C_TEXT); setHintTextColor(C_MUTED); setSingleLine(true)
+        }
+        box.addView(pathInput)
+        val projectInput = EditText(this).apply {
+            hint = "معرّف المشروع (اختياري)"
+            setTextColor(C_TEXT); setHintTextColor(C_MUTED); setSingleLine(true)
+        }
+        box.addView(projectInput)
+        val result = label("الملفات المسجلة محفوظة محلياً في مكتبة دائمة.", 12f, C_TEXT)
+        box.addView(result)
+        box.addView(button("تسجيل الملف في المكتبة", {
+            val path = pathInput.text.toString().trim()
+            if (path.isBlank()) { result.text = "أدخل مسار الملف أولاً."; return@button }
+            result.text = "جارٍ التحقق من الملف وتسجيل بياناته..."
+            worker.execute {
+                val args = JSONObject().put("path", path).put("project_key", projectInput.text.toString().trim())
+                val response = try { JSONObject(CodexToolRuntime.execute(this, "agent_artifact_register", args) { false }) }
+                    catch (e: Exception) { JSONObject().put("ok", false).put("error", safeError(e)) }
+                runOnUiThread {
+                    result.text = if (response.optBoolean("ok")) "تم تسجيل: ${response.optString("name")} — ${response.optString("mime_type")}"
+                        else "تعذر التسجيل: ${response.optString("error", "فشل التحقق من الملف")}"
+                }
+            }
+        }, true))
+        val searchInput = EditText(this).apply {
+            hint = "بحث بالاسم أو المسار أو نوع الملف أو رقم المهمة"
+            setTextColor(C_TEXT); setHintTextColor(C_MUTED); setSingleLine(true)
+        }
+        box.addView(searchInput)
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun refreshArtifacts() {
+            list.removeAllViews()
+            val items = AgentArtifactStore(this).search(searchInput.text.toString().trim(), projectInput.text.toString().trim(), 50)
+            if (items.length() == 0) list.addView(label("لا توجد ملفات مطابقة. سجّل ملفاً أو غيّر عبارة البحث.", 12f, C_MUTED))
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(8), dp(10), dp(8)); background = rounded(C_PANEL, 12)
+                }
+                card.addView(label(item.optString("name"), 14f, C_TEXT, true))
+                card.addView(label(item.optString("path"), 10f, C_MUTED))
+                val size = item.optLong("size_bytes")
+                card.addView(label(item.optString("mime_type") + " • " + size + " bytes • " + item.optString("preview_type"), 11f, C_MUTED))
+                val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                actions.addView(button("نسخ المسار", { copyText(item.optString("path"), "مسار الملف") }))
+                if (item.optString("preview_type") == "text") {
+                    actions.addView(button("معاينة", {
+                        worker.execute {
+                            val response = try {
+                                JSONObject(CodexToolRuntime.execute(this, "agent_artifact_preview",
+                                    JSONObject().put("artifact_id", item.optString("id"))) { false })
+                            } catch (e: Exception) { JSONObject().put("ok", false).put("error", safeError(e)) }
+                            runOnUiThread {
+                                val message = if (response.optBoolean("ok")) response.optString("preview") else response.optString("error")
+                                android.app.AlertDialog.Builder(this).setTitle(item.optString("name"))
+                                    .setMessage(message.take(24000)).setPositiveButton("إغلاق", null).show()
+                            }
+                        }
+                    }))
+                }
+                card.addView(actions)
+                list.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+            }
+        }
+        box.addView(button("تحديث المكتبة والبحث", { refreshArtifacts() }))
+        val scroll = ScrollView(this).apply { addView(list) }
+        box.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        refreshArtifacts()
         return box
     }
 

@@ -58,4 +58,20 @@ internal class AgentArtifactStore(context: Context) : SQLiteOpenHelper(
         }
         return out
     }
+
+    @Synchronized
+    fun findById(id: String): JSONObject? {
+        if (id.isBlank() || id.length > 80) return null
+        readableDatabase.rawQuery(
+            "SELECT id,path,name,mime_type,size_bytes,modified_at,project_key,task_id,preview_type FROM artifacts WHERE id=? LIMIT 1",
+            arrayOf(id)
+        ).use { c ->
+            if (!c.moveToFirst()) return null
+            return JSONObject()
+                .put("id", c.getString(0)).put("path", c.getString(1)).put("name", c.getString(2))
+                .put("mime_type", c.getString(3)).put("size_bytes", c.getLong(4))
+                .put("modified_at", c.getLong(5)).put("project_key", c.getString(6))
+                .put("task_id", c.getString(7)).put("preview_type", c.getString(8))
+        }
+    }
 }

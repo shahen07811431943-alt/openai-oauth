@@ -37,6 +37,10 @@ class AgentTaskForegroundService : Service() {
             monitor.scheduleWithFixedDelay({
             if (stopping) return@scheduleWithFixedDelay
             try {
+                // Reconcile Termux's on-disk job journal before deciding whether
+                // the foreground monitor can stop. This prevents completed jobs
+                // from remaining "running" when the chat UI is no longer polling.
+                CodexToolRuntime.recoverPersistedJobs(this)
                 val active = AgentTaskStore(this).activeTaskCount()
                 if (active <= 0) {
                     stopping = true

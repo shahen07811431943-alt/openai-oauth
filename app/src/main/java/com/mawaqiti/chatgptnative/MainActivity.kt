@@ -834,6 +834,13 @@ class MainActivity : Activity() {
             for (i in 0 until tasks.length()) {
                 val task = tasks.optJSONObject(i) ?: continue
                 box.addView(label("${task.optString("title")} • ${task.optString("status")}", 12f, C_TEXT))
+                box.addView(button("تفاصيل المهمة ونسخها", {
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle(task.optString("title"))
+                        .setMessage(task.optString("status") + "\\n\\n" + task.optString("detail").take(5000))
+                        .setPositiveButton("نسخ التفاصيل") { _, _ -> copyText(task.toString(2), "تفاصيل المهمة") }
+                        .setNegativeButton("إغلاق", null).show()
+                }))
             }
         }
         val scroll = ScrollView(this)

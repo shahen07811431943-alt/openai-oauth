@@ -421,13 +421,8 @@ internal object CodexToolRuntime {
     private fun previewArtifact(a: Activity, args: JSONObject): String {
         val id = args.optString("artifact_id").trim()
         if (id.isBlank() || id.length > 80) return error("Invalid artifact_id.")
-        val items = AgentArtifactStore(a).search("", "", 100)
-        var selected: JSONObject? = null
-        for (i in 0 until items.length()) {
-            val item = items.optJSONObject(i) ?: continue
-            if (item.optString("id") == id) { selected = item; break }
-        }
-        val item = selected ?: return error("لم يتم العثور على المخرج المسجل.")
+        val item = AgentArtifactStore(a).findById(id)
+            ?: return error("لم يتم العثور على المخرج المسجل.")
         if (item.optString("preview_type") != "text") return error("هذا الملف ليس نصياً؛ لا يمكن عرضه كنص.")
         val path = TermuxAgentPolicy.normalizeWorkspacePath(item.optString("path"))
             ?: return error("مسار الملف لم يعد صالحاً.")
@@ -444,13 +439,8 @@ internal object CodexToolRuntime {
     private fun openArtifact(a: Activity, args: JSONObject, approve: (String) -> Boolean): String {
         val id = args.optString("artifact_id").trim()
         if (id.isBlank() || id.length > 80) return error("Invalid artifact_id.")
-        val items = AgentArtifactStore(a).search("", "", 100)
-        var selected: JSONObject? = null
-        for (i in 0 until items.length()) {
-            val item = items.optJSONObject(i) ?: continue
-            if (item.optString("id") == id) { selected = item; break }
-        }
-        val item = selected ?: return error("لم يتم العثور على المخرج المسجل.")
+        val item = AgentArtifactStore(a).findById(id)
+            ?: return error("لم يتم العثور على المخرج المسجل.")
         val path = TermuxAgentPolicy.normalizeWorkspacePath(item.optString("path"))
             ?: return error("مسار الملف لم يعد صالحاً.")
         if (TermuxAgentPolicy.isSensitivePath(path)) return error("رفض فتح مسار مصنف كملف حساس.")

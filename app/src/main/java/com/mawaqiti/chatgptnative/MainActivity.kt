@@ -921,9 +921,17 @@ class MainActivity : Activity() {
                 if (found.isEmpty()) throw Exception("لم يرجع الحساب نماذج متاحة")
                 val previousSelection = selectedModel
                 models.clear(); models.addAll(found.distinct().sorted())
-                selectedModel = previousSelection?.takeIf { models.contains(it) } ?: models.firstOrNull()
                 liteModels.clear()
-                for (i in 0 until array.length()) { val item = array.optJSONObject(i) ?: continue; if (item.optBoolean("use_responses_lite", false)) liteModels.add(item.optString("slug")) }
+                for (i in 0 until array.length()) {
+                    val item = array.optJSONObject(i) ?: continue
+                    if (item.optBoolean("use_responses_lite", false)) liteModels.add(item.optString("slug"))
+                }
+                // Responses-Lite requests intentionally omit function tools. Prefer a
+                // tool-capable model by default so the local Termux agent is actually exposed.
+                selectedModel = previousSelection?.takeIf { models.contains(it) && !liteModels.contains(it) }
+                    ?: models.firstOrNull { !liteModels.contains(it) }
+                    ?: previousSelection?.takeIf { models.contains(it) }
+                    ?: models.firstOrNull()
                 runOnUiThread {
                     if (::modelSpinner.isInitialized) {
                         modelSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, models)

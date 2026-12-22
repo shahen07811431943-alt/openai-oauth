@@ -114,6 +114,14 @@ internal class AgentTaskStore(context: Context) :
     }
 
     @Synchronized
+    fun activeTaskCount(): Int {
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM tasks WHERE status IN ('queued','running','waiting_approval')",
+            null
+        ).use { cursor -> return if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
+    }
+
+    @Synchronized
     fun recentTasks(limit: Int = 100): JSONArray {
         val result = JSONArray()
         readableDatabase.rawQuery(

@@ -50,6 +50,17 @@ internal object CodexToolRuntime {
         put(fn("termux_read_file", "Read UTF-8 text files in Termux home or shared storage; credential-like files require confirmation.", obj("path" to str("File path"), req = listOf("path"))))
         put(fn("termux_installed_packages", "List installed Termux packages.", empty()))
         put(fn("termux_search_packages", "Search available Termux packages.", obj("query" to str("Package search phrase"), req = listOf("query"))))
+        put(fn("termux_install_package", "Install a Termux package from the official pkg repositories: any language runtime, compiler, library or tool. Requires user approval.", obj("package" to str("Termux package name, e.g. python, nodejs, golang, rust, clang"), req = listOf("package"))))
+        put(fn("termux_create_tool", "Create a reusable tool in the agent's own tool factory under Termux home. Saves the source and run command, then runs the test. A tool can run only after its test passes.", obj(
+            "name" to str("Tool name: lowercase letters, digits, _ or -, starting with a letter"),
+            "description" to str("What the tool does and when to use it"),
+            "entry" to str("Source file name, e.g. main.py"),
+            "source" to str("Complete source code of the entry file"),
+            "run_command" to str("Shell command that runs the tool, e.g. python3 main.py. Arguments arrive in the TOOL_ARGS environment variable as JSON"),
+            "test_command" to str("Shell command that verifies the tool; must exit with status zero"),
+            req = listOf("name", "description", "entry", "source", "run_command", "test_command"))))
+        put(fn("termux_list_tools", "List tools built by the agent in its tool factory, with descriptions and run commands.", empty()))
+        put(fn("termux_run_tool", "Run a tested tool from the tool factory. Arguments are passed in the TOOL_ARGS environment variable as a JSON string.", obj("name" to str("Tool name"), "arguments" to str("Optional JSON string of arguments"), req = listOf("name"))))
     }
 
     private fun empty() = JSONObject().put("type", "object").put("properties", JSONObject()).put("required", JSONArray())
@@ -214,6 +225,15 @@ internal object CodexToolRuntime {
                 if (q.isBlank()) return error("Search query is required.")
                 runTermux(activity, "apt-cache search -- ${quote(q)} | head -n 100", null, 60, "البحث عن حزم Termux")
             }
+            "termux_install_package" -> {
+                val pkg = args.optString("package").trim()
+                if (!pkg.matches(Regex("[a-z0-9][a-z0-9+.-]{0,63}"))) return error("Invalid Termux package name.")
+                if (!approve("سيتم تثبيت حزمة Termux من مستودعات pkg الرسمية. هل توافق؟\n$pkg")) error("User declined the installation.")
+                else runTermux(activity, "pkg install -y " + quote(pkg) + " 2>&1 | tail -n 40", null, 170, "تثبيت حزمة Termux")
+            }
+            "termux_create_tool" -> createTool(activity, args, approve)
+            "termux_list_tools" -> runTermux(activity, "d=" + quote(TOOLS_HOME) + "; [ -d \"\$d\" ] || { echo NO_TOOLS; exit 0; }; for m in \"\$d\"/*/manifest.json; do [ -f \"\$m\" ] || continue; cat \"\$m\"; printf '\\n'; done", null, 30, "قائمة أدوات المصنع")
+            "termux_run_tool" -> runToolFromFactory(activity, args)
             else -> error("Tool not available: $name")
         }
     } catch (e: Exception) { error(e.message ?: e.javaClass.simpleName) }
@@ -517,6 +537,59 @@ internal object CodexToolRuntime {
                 .put("message", "تم إرسال الملف إلى عارض Android الافتراضي.").toString()
             else raw
         } catch (_: Exception) { raw }
+    }
+
+    private const val TOOLS_HOME = TERMUX_HOME + "/.chatgpt-agent/tools"
+    private val TOOL_NAME = Regex("[a-z][a-z0-9_-]{1,39}")
+
+    private fun createTool(a: Activity, args: JSONObject, approve: (String) -> Boolean): String {
+        val name = args.optString("name").trim()
+        if (!name.matches(TOOL_NAME)) return error("اسم الأداة يجب أن يبدأ بحرف إنجليزي صغير ويحتوي أحرفاً وأرقاماً و_ أو - فقط.")
+        val entry = args.optString("entry").trim()
+        if (!entry.matches(Regex("[A-Za-z0-9_][A-Za-z0-9_.-]{0,40}"))) return error("اسم ملف الأداة غير صالح.")
+        val source = args.optString("source")
+        if (source.isBlank() || source.length > 60_000) return error("مصدر الأداة فارغ أو يتجاوز 60000 حرف.")
+        val runCommand = args.optString("run_command").trim()
+        val testCommand = args.optString("test_command").trim()
+        if (runCommand.isBlank() || runCommand.length > 500) return error("أمر التشغيل مطلوب ولا يتجاوز 500 حرف.")
+        if (testCommand.isBlank() || testCommand.length > 2000) return error("أمر الاختبار مطلوب؛ لا تُحفظ أداة بلا اختبار.")
+        val risky = TermuxAgentPolicy.requiresApproval(testCommand) || TermuxAgentPolicy.requiresApproval(runCommand)
+        if (risky && !approve("الأداة تحتوي أمراً قد يحذف بيانات أو يرفع الصلاحيات أو ينقل بيانات. هل تسمح؟\n\nتشغيل: ${runCommand.take(400)}\nاختبار: ${testCommand.take(800)}")) {
+            return error("User declined the tool's commands.")
+        }
+        val dir = toolDir(name)
+        val manifest = JSONObject().put("name", name).put("description", args.optString("description").take(500))
+            .put("entry", entry).put("run_command", runCommand)
+            .put("created_at", java.time.OffsetDateTime.now().toString())
+        fun enc(s: String) = android.util.Base64.encodeToString(s.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val command = "mkdir -p -- " + quote(dir) + " && rm -f -- " + quote("$dir/TESTED") +
+            " && printf '%s' " + quote(enc(source)) + " | base64 -d > " + quote("$dir/$entry") +
+            " && printf '%s' " + quote(enc(runCommand)) + " | base64 -d > " + quote("$dir/run.txt") +
+            " && printf '%s' " + quote(enc(manifest.toString(2))) + " | base64 -d > " + quote("$dir/manifest.json") +
+            " || exit 2; cd -- " + quote(dir) + " || exit 2; TARGET=\$(pwd -P); " + workspaceCase() +
+            "; ( eval " + quote(testCommand) + " ) && touch " + quote("$dir/TESTED") + " && echo TOOL_TESTED_OK"
+        val raw = runTermux(a, command, null, 170, "إنشاء أداة في المصنع واختبارها")
+        return try {
+            val result = JSONObject(raw)
+            val out = result.optString("stdout")
+            val tested = out.contains("TOOL_TESTED_OK")
+            JSONObject().put("ok", tested).put("name", name).put("tested", tested)
+                .put("message", if (tested) "الأداة محفوظة ونجح اختبارها؛ يمكن تشغيلها الآن." else "الاختبار لم ينجح؛ الأداة غير مفعّلة حتى ينجح اختبارها.")
+                .put("test_output", out.take(4000)).put("test_error", result.optString("stderr").take(2000)).toString()
+        } catch (e: Exception) { error("تعذر تسجيل نتيجة الأداة: " + (e.message ?: "unknown error")) }
+    }
+
+    private fun toolDir(name: String) = TOOLS_HOME + "/" + name
+
+    private fun runToolFromFactory(a: Activity, args: JSONObject): String {
+        val name = args.optString("name").trim()
+        if (!name.matches(TOOL_NAME)) return error("اسم الأداة غير صالح.")
+        val argsJson = args.optString("arguments", "{}").take(4000)
+        val dir = toolDir(name)
+        val command = "d=" + quote(dir) + "; [ -f \"\$d/TESTED\" ] || { echo TOOL_NOT_TESTED; exit 3; }; " +
+            "cd -- \"\$d\" || exit 2; TARGET=\$(pwd -P); " + workspaceCase() + "; " +
+            "export TOOL_ARGS=" + quote(argsJson) + "; eval \"\$(cat -- run.txt)\""
+        return runTermux(a, command, null, 170, "تشغيل أداة من المصنع: $name")
     }
 
     private fun quote(s: String) = TermuxAgentPolicy.shellQuote(s)

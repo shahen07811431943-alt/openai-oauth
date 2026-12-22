@@ -242,6 +242,8 @@ internal object CodexToolRuntime {
      * Reconciles durable SQLite task rows against Termux's on-disk job journal.
      * This can be called after the Android process has been recreated.
      */
+    internal fun recoverPersistedJobs(activity: Activity): String = recoverJobs(activity)
+
     private fun recoverJobs(a: Activity): String {
         val command = "d=" + quote(JOBS_HOME) + "; [ -d \"\$d\" ] || { echo NO_JOBS; exit 0; }; " +
             "for f in \"\$d\"/*/task_id; do [ -f \"\$f\" ] || continue; " +

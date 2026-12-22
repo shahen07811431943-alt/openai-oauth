@@ -760,9 +760,12 @@ class MainActivity : Activity() {
     private fun newConversation() {
         saveChat()
         activeConversationId = System.currentTimeMillis().toString()
-        chat.text = "محادثة جديدة"
+        chat.text = "ابدأ محادثة جديدة بكتابة رسالتك في الأسفل."
+        chatWelcome.visibility = View.VISIBLE
         prompt.setText("")
         attachedContext = ""
+        pendingAttachments.clear()
+        refreshAttachmentSummary()
         lastAnswer = ""
         saveChat()
     }

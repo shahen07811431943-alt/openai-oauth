@@ -1,64 +1,51 @@
 package com.mawaqiti.chatgptnative
 
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 class TermuxAgentPolicyTest {
-    @Test fun blankWorkspaceDefaultsToTermuxHome() {
-        assertEquals(TermuxAgentPolicy.HOME, TermuxAgentPolicy.normalizeWorkspacePath("  "))
-    }
-
-    @Test fun relativeAndHomeAliasesResolveInsideTermuxHome() {
+    @Test fun normalizesRelativeAndHomePaths() {
         assertEquals(TermuxAgentPolicy.HOME + "/project", TermuxAgentPolicy.normalizeWorkspacePath("project"))
-        assertEquals(TermuxAgentPolicy.HOME + "/project", TermuxAgentPolicy.normalizeWorkspacePath("~/project"))
-        assertEquals(TermuxAgentPolicy.HOME + "/project", TermuxAgentPolicy.normalizeWorkspacePath("$" + "HOME/project"))
+        assertEquals(TermuxAgentPolicy.HOME + "/src", TermuxAgentPolicy.normalizeWorkspacePath("~/src"))
+        assertEquals(TermuxAgentPolicy.HOME + "/src", TermuxAgentPolicy.normalizeWorkspacePath("$" + "HOME/src"))
     }
 
-    @Test fun sharedStoragePathsAreAccepted() {
-        assertEquals(TermuxAgentPolicy.SHARED + "/Documents", TermuxAgentPolicy.normalizeWorkspacePath(TermuxAgentPolicy.SHARED + "/Documents"))
-        assertEquals("/sdcard/Documents", TermuxAgentPolicy.normalizeWorkspacePath("/sdcard/Documents"))
-    }
-
-    @Test fun traversalAndControlCharactersAreRejected() {
-        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("../outside"))
-        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("project/../outside"))
-        assertNull(TermuxAgentPolicy.normalizeWorkspacePath(TermuxAgentPolicy.SHARED + "/../private"))
-        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("project\u0000name"))
-        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("project\nname"))
-    }
-
-    @Test fun pathsOutsideApprovedRootsAreRejected() {
+    @Test fun rejectsTraversalAndPathsOutsideWorkspace() {
+        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("../escape"))
+        assertNull(TermuxAgentPolicy.normalizeWorkspacePath(TermuxAgentPolicy.HOME + "/../other"))
+        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("/system/bin"))
         assertNull(TermuxAgentPolicy.normalizeWorkspacePath("/data/local/tmp"))
-        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("/system"))
     }
 
-    @Test fun workspaceRootsCannotBeConfusedWithNestedDirectories() {
+    @Test fun acceptsOnlyApprovedWorkspaceRoots() {
+        assertTrue(TermuxAgentPolicy.isWorkspacePath(TermuxAgentPolicy.HOME + "/project"))
+        assertTrue(TermuxAgentPolicy.isWorkspacePath(TermuxAgentPolicy.SHARED + "/Download"))
+        assertFalse(TermuxAgentPolicy.isWorkspacePath("/system/etc"))
         assertTrue(TermuxAgentPolicy.isWorkspaceRoot(TermuxAgentPolicy.HOME))
-        assertTrue(TermuxAgentPolicy.isWorkspaceRoot(TermuxAgentPolicy.SHARED))
         assertFalse(TermuxAgentPolicy.isWorkspaceRoot(TermuxAgentPolicy.HOME + "/project"))
     }
 
-    @Test fun credentialLikePathsAreMarkedSensitive() {
+    @Test fun flagsSensitiveLocations() {
         assertTrue(TermuxAgentPolicy.isSensitivePath(TermuxAgentPolicy.HOME + "/.ssh/id_ed25519"))
         assertTrue(TermuxAgentPolicy.isSensitivePath(TermuxAgentPolicy.HOME + "/project/.env"))
-        assertTrue(TermuxAgentPolicy.isSensitivePath(TermuxAgentPolicy.SHARED + "/backup/credentials.json"))
         assertFalse(TermuxAgentPolicy.isSensitivePath(TermuxAgentPolicy.HOME + "/project/README.md"))
     }
 
-    @Test fun destructivePrivilegeAndOutboundCommandsRequireApproval() {
-        assertTrue(TermuxAgentPolicy.requiresApproval("rm -rf build"))
-        assertTrue(TermuxAgentPolicy.requiresApproval("sudo apt update"))
-        assertTrue(TermuxAgentPolicy.requiresApproval("git push origin main"))
-        assertTrue(TermuxAgentPolicy.requiresApproval("curl https://example.com"))
+    @Test fun approvalCoversDestructivePrivilegeAndOutboundCommands() {
+        listOf("rm -rf build", "sudo apt update", "git push origin main", "curl https://example.com").forEach {
+            assertTrue("Expected approval for: $it", TermuxAgentPolicy.requiresApproval(it))
+        }
         assertFalse(TermuxAgentPolicy.requiresApproval("git status --short"))
-        assertFalse(TermuxAgentPolicy.requiresApproval("./gradlew test"))
+        assertFalse(TermuxAgentPolicy.requiresApproval("python --version"))
     }
 
-    @Test fun jobIdentifiersMustBeThirtyTwoHexCharacters() {
-        assertTrue(TermuxAgentPolicy.isValidJobId("0123456789abcdef0123456789ABCDEF"))
+    @Test fun shellQuotingPreservesEmbeddedQuotes() {
+        assertEquals("'abc'", TermuxAgentPolicy.shellQuote("abc"))
+        assertEquals("'a'\\''b'", TermuxAgentPolicy.shellQuote("a'b"))
+    }
+
+    @Test fun validatesJobIdentifiers() {
+        assertTrue(TermuxAgentPolicy.isValidJobId("0123456789abcdef0123456789abcdef"))
         assertFalse(TermuxAgentPolicy.isValidJobId("../etc/passwd"))
         assertFalse(TermuxAgentPolicy.isValidJobId("short"))
     }

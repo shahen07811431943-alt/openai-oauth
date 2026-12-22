@@ -539,6 +539,20 @@ class MainActivity : Activity() {
                 card.addView(label(item.optString("mime_type") + " • " + size + " bytes • " + item.optString("preview_type"), 11f, C_MUTED))
                 val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 actions.addView(button("نسخ المسار", { copyText(item.optString("path"), "مسار الملف") }))
+                actions.addView(button("فتح الملف", {
+                    val artifactId = item.optString("id")
+                    worker.execute {
+                        val response = try {
+                            JSONObject(CodexToolRuntime.execute(this, "agent_artifact_open",
+                                JSONObject().put("artifact_id", artifactId)) { true })
+                        } catch (e: Exception) { JSONObject().put("ok", false).put("error", safeError(e)) }
+                        runOnUiThread {
+                            val message = if (response.optBoolean("ok")) response.optString("message")
+                                else response.optString("error", "تعذر فتح الملف")
+                            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }))
                 if (item.optString("preview_type") == "text") {
                     actions.addView(button("معاينة", {
                         worker.execute {
@@ -791,6 +805,23 @@ class MainActivity : Activity() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
         box.addView(sectionTitle("سجل العمليات والنتائج"))
         box.addView(label("كل فحص أو طلب أو استدعاء أداة يسجل هنا. يمكنك نسخ نتيجة كل عملية أو التقرير الكامل وإرساله للمراجعة.", 12f, C_MUTED))
+        box.addView(button("استعادة ومطابقة المهام مع Termux", {
+            status.text = "جارٍ استرجاع حالات المهام المحفوظة..."
+            worker.execute {
+                val response = try {
+                    JSONObject(CodexToolRuntime.execute(this, "termux_recover_jobs", JSONObject()) { false })
+                } catch (e: Exception) { JSONObject().put("ok", false).put("error", safeError(e)) }
+                runOnUiThread {
+                    val message = if (response.optBoolean("ok")) {
+                        "اكتملت مطابقة سجلات المهام: ${response.optInt("reconciled_tasks")} مهمة."
+                    } else "تعذرت استعادة المهام: ${response.optString("error", "خطأ غير معروف")}"
+                    status.text = message
+                    Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                    if (currentScreen == "tasks") showScreen("tasks", addToBackStack = false)
+                }
+            }
+        }, true))
+        box.addView(button("تحديث قائمة المهام والأحداث", { showScreen("tasks", addToBackStack = false) }))
         migrateLegacyTaskLog()
         val log = try { taskStore.recentEvents(200) } catch (_: Exception) {
             try { JSONArray(uiPrefs.getString("task_log", "[]")) } catch (_: Exception) { JSONArray() }

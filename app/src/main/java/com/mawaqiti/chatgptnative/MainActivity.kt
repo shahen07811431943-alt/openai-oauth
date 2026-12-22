@@ -926,12 +926,7 @@ class MainActivity : Activity() {
                     val item = array.optJSONObject(i) ?: continue
                     if (item.optBoolean("use_responses_lite", false)) liteModels.add(item.optString("slug"))
                 }
-                // Responses-Lite requests intentionally omit function tools. Prefer a
-                // tool-capable model by default so the local Termux agent is actually exposed.
-                selectedModel = previousSelection?.takeIf { models.contains(it) && !liteModels.contains(it) }
-                    ?: models.firstOrNull { !liteModels.contains(it) }
-                    ?: previousSelection?.takeIf { models.contains(it) }
-                    ?: models.firstOrNull()
+                selectedModel = previousSelection?.takeIf { models.contains(it) } ?: models.firstOrNull()
                 runOnUiThread {
                     if (::modelSpinner.isInitialized) {
                         modelSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, models)
@@ -955,25 +950,7 @@ class MainActivity : Activity() {
         }
         if (text.isEmpty()) { prompt.error = "اكتب رسالة أولاً"; return }
         if (models.isEmpty()) { status.text = "سجّل الدخول وحمّل النماذج من الإعدادات أولاً"; return }
-        var model = selectedModel?.takeIf { models.contains(it) } ?: models.first()
-        // A manually selected Responses-Lite model cannot receive function definitions.
-        // Route agent chats to a tool-capable model instead of silently sending no tools.
-        if (liteModels.contains(model)) {
-            val fallback = models.firstOrNull { !liteModels.contains(it) }
-            if (fallback == null) {
-                status.text = "النماذج المتاحة حالياً لا تدعم أدوات الوكيل؛ لا يمكن ربط Termux بهذا النموذج. حدّث قائمة النماذج أو اختر نموذجاً يدعم الأدوات."
-                prompt.setText(text)
-                return
-            }
-            model = fallback
-            selectedModel = fallback
-            uiPrefs.edit().putString("selected_model", fallback).apply()
-            if (::modelSpinner.isInitialized) {
-                val fallbackIndex = models.indexOf(fallback)
-                if (fallbackIndex >= 0 && modelSpinner.selectedItemPosition != fallbackIndex) modelSpinner.setSelection(fallbackIndex)
-            }
-            status.text = "تم التحويل تلقائياً إلى نموذج يدعم أدوات Termux: $fallback"
-        }
+        val model = selectedModel?.takeIf { models.contains(it) } ?: models.first()
         val conversationId = activeConversationId
         val history = try { JSONArray(uiPrefs.getString("messages_$conversationId", "[]")) } catch (_: Exception) { JSONArray() }
         history.put(JSONObject().put("role", "user").put("content", text))

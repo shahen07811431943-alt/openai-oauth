@@ -284,10 +284,9 @@ class MainActivity : Activity() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
         box.addView(sectionTitle("مركز الأدوات المتصلة"))
         val model = selectedModel ?: "لم يتم اختيار نموذج"
-        val supportsTools = selectedModel != null && !liteModels.contains(selectedModel)
         box.addView(label("النموذج الحالي: $model", 12f, C_TEXT, true))
         val canScanCloud = selectedModel != null && session != null
-        box.addView(label(if (supportsTools) "أدوات الجهاز المحلية مضافة إلى طلبات Codex. العمليات الحساسة تتطلب موافقتك." else "النموذج الحالي Responses-Lite؛ سيختبر الفحص دعم الأدوات السحابية مباشرة دون تغيير وضع الاتصال.", 12f, if (supportsTools) Color.rgb(74, 190, 130) else C_MUTED))
+        box.addView(label("تُرسل الأدوات المحلية والسحابية المتاحة مع كل طلب؛ ونتائج الفحص لا تمنع إتاحة أي أداة. العمليات الحساسة تبقى خاضعة لموافقتك.", 12f, Color.rgb(74, 190, 130)))
         box.addView(sectionTitle("اكتشاف الأدوات السحابية"))
         box.addView(label("يفحص التطبيق قبول واجهة Codex للأدوات السحابية الموثقة، ثم يسجل هل استُخدمت فعلياً أم قُبل تعريفها فقط. هذا الفحص لا يكشف تلقائياً كل خدمات حساب ChatGPT أو الاتصالات الخاصة غير المهيأة.", 12f, C_MUTED))
         box.addView(button("فحص الأدوات السحابية الآن", { discoverCloudTools() }, true).apply { isEnabled = canScanCloud })
@@ -360,22 +359,14 @@ class MainActivity : Activity() {
             val isLite = liteModels.contains(model)
             val probes = mutableListOf(
                 Triple("web_search", JSONObject().put("type", "web_search"),
-                    "استخدم أداة البحث على الويب للعثور على صفحة OpenAI الرسمية التي تشرح أدوات Responses API. أعد عنوان الصفحة ورابطها باختصار.")
-            )
-            if (!isLite) {
-                probes.add(Triple("code_interpreter", JSONObject().put("type", "code_interpreter")
+                    "استخدم أداة البحث على الويب للعثور على صفحة OpenAI الرسمية التي تشرح أدوات Responses API. أعد عنوان الصفحة ورابطها باختصار."),
+                Triple("code_interpreter", JSONObject().put("type", "code_interpreter")
                     .put("container", JSONObject().put("type", "auto")),
-                    "استخدم بيئة تنفيذ التعليمات البرمجية لحساب 137 × 239، ثم أعد الناتج فقط."))
-            }
+                    "استخدم بيئة تنفيذ التعليمات البرمجية لحساب 137 × 239، ثم أعد الناتج فقط.")
+            )
             val results = JSONArray()
             var auth = authAtStart
             try {
-                if (isLite) {
-                    results.put(JSONObject().put("tool_type", "code_interpreter")
-                        .put("accepted", false).put("invoked", false)
-                        .put("status", "غير مدعومة عبر مسار Responses-Lite الحالي: الواجهة أعادت Unsupported tool type")
-                        .put("model", model).put("checked_at", java.time.OffsetDateTime.now().toString()))
-                }
                 for ((toolType, definition, promptText) in probes) {
                     try {
                         val body = JSONObject().put("model", model)
@@ -981,17 +972,12 @@ class MainActivity : Activity() {
                 // Always expose the local Termux/device function tools. The
                 // use_responses_lite flag describes the transport mode; it is not
                 // proof that the model cannot call our local function tools.
+                // Offer every currently defined local and cloud tool on every model route.
+                // Discovery results are telemetry only; they must never gate tool availability.
                 val requestTools = CodexToolRuntime.definitions()
-                if (!liteModels.contains(model)) {
-                    val enabledCloud = try { JSONArray(uiPrefs.getString("cloud_enabled_tools_$model", "[]")) } catch (_: Exception) { JSONArray() }
-                    for (i in 0 until enabledCloud.length()) {
-                        when (enabledCloud.optString(i)) {
-                            "web_search" -> requestTools.put(JSONObject().put("type", "web_search"))
-                            "code_interpreter" -> requestTools.put(JSONObject().put("type", "code_interpreter")
-                                .put("container", JSONObject().put("type", "auto")))
-                        }
-                    }
-                }
+                requestTools.put(JSONObject().put("type", "web_search"))
+                requestTools.put(JSONObject().put("type", "code_interpreter")
+                    .put("container", JSONObject().put("type", "auto")))
                 body.put("tools", requestTools).put("tool_choice", "auto")
                 var roundInput = JSONArray(body.getJSONArray("input").toString())
                 var answer = ""

@@ -1121,12 +1121,13 @@ class MainActivity : Activity() {
                 // Always expose the local Termux/device function tools. The
                 // use_responses_lite flag describes the transport mode; it is not
                 // proof that the model cannot call our local function tools.
-                // Offer every currently defined local and cloud tool on every model route.
-                // Discovery results are telemetry only; they must never gate tool availability.
+                // Only advertise tools that this app can execute and return as
+                // function_call_output. Cloud-native tools such as code_interpreter,
+                // web_search, computer and file_search are not handled by this
+                // Responses-Lite tool loop. Advertising them makes the model emit
+                // non-function tool calls that this client cannot dispatch.
+                // Cloud capability probes remain isolated in the Tools screen.
                 val requestTools = CodexToolRuntime.definitions()
-                requestTools.put(JSONObject().put("type", "web_search"))
-                requestTools.put(JSONObject().put("type", "code_interpreter")
-                    .put("container", JSONObject().put("type", "auto")))
                 body.put("tools", requestTools).put("tool_choice", "auto")
                 var roundInput = JSONArray(body.getJSONArray("input").toString())
                 var answer = ""

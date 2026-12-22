@@ -21,7 +21,7 @@ internal class AgentKnowledgeStore(context: Context) : SQLiteOpenHelper(context.
         return writableDatabase.insertWithOnConflict("memories",null,v,SQLiteDatabase.CONFLICT_REPLACE) != -1L
     }
     @Synchronized fun searchMemory(query: String, project: String, limit: Int = 20): JSONArray {
-        val out = JSONArray(); val terms = query.trim().split(Regex("\\\\s+")).filter { it.length >= 2 }.take(8)
+        val out = JSONArray(); val terms = query.trim().split(Regex("\\s+")).filter { it.length >= 2 }.take(8)
         val clauses = terms.map { "(title LIKE ? OR content LIKE ? OR tags LIKE ?)" }
         val args = mutableListOf<String>(); if (project.isNotBlank()) args.add(project)
         terms.forEach { t -> repeat(3) { args.add("%"+t+"%") } }

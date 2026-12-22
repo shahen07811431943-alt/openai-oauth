@@ -21,6 +21,7 @@ internal object CodexToolRuntime {
         put(fn("termux_workspace_summary", "Summarize workspace folders, disk space, Git repositories and installed developer toolchain.", empty()))
         put(fn("termux_list_jobs", "List persistent background jobs, their state, exit codes and latest log lines, including after app restart.", empty()))
         put(fn("termux_recover_jobs", "Reconcile saved task records with Termux job directories after app restart and update durable states.", empty()))
+        put(fn("termux_list_saved_tasks", "Read durable local task history and current statuses saved in SQLite.", empty()))
         put(fn("termux_list_workspaces", "List project workspaces previously remembered by the agent.", empty()))
         put(fn("termux_remember_workspace", "Persist a project path, label and non-secret notes for future sessions.", obj("path" to str("Project directory"), "label" to str("Project name"), "notes" to str("Non-secret project notes"), req = listOf("path", "label"))))
         put(fn("termux_write_file", "Create or atomically replace a UTF-8 text file inside the approved workspace.", obj("path" to str("Destination file path"), "content" to str("Complete UTF-8 file contents"), req = listOf("path", "content"))))
@@ -87,6 +88,7 @@ internal object CodexToolRuntime {
                 null, 90, "ملخص مساحة العمل")
             "termux_list_jobs" -> runTermux(activity, listJobsCommand(), null, 35, "قائمة عمليات الوكيل")
             "termux_recover_jobs" -> recoverJobs(activity)
+            "termux_list_saved_tasks" -> JSONObject().put("tasks", AgentTaskStore(activity).recentTasks(100)).put("count", AgentTaskStore(activity).recentTasks(100).length()).toString()
             "termux_list_workspaces" -> runTermux(activity,
                 "d=" + quote(TERMUX_HOME + "/.chatgpt-agent/workspaces") + "; if [ -d \$d ]; then for f in \$d/*.json; do [ -f \"\$f\" ] || continue; cat \"\$f\"; printf '\\n'; done; else echo 'NO_WORKSPACES'; fi",
                 null, 30, "قائمة المشاريع المحفوظة")

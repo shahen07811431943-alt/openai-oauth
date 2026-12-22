@@ -54,22 +54,33 @@
         android:supportsRtl="false"
         android:theme="@style/Theme.Termux">
 
+        <!--
+        Launcher entry point: the ChatGPT agent UI opens first. Termux itself
+        (TermuxActivity) keeps running in the background and is opened on demand
+        from the agent's side drawer.
+        -->
         <activity
-            android:name=".app.TermuxActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize|density|screenLayout|uiMode|keyboard|keyboardHidden|navigation"
-            android:label="@string/application_name"
+            android:name="com.mawaqiti.chatgptnative.MainActivity"
+            android:exported="true"
+            android:label="مساعد ChatGPT"
             android:launchMode="singleTask"
-            android:resizeableActivity="true">
+            android:theme="@style/AppTheme"
+            android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
 
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
+        </activity>
 
-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
-            </intent-filter>
+        <activity
+            android:name=".app.TermuxActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|density|screenLayout|uiMode|keyboard|keyboardHidden|navigation"
+            android:exported="true"
+            android:label="@string/application_name"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:parentActivityName="com.mawaqiti.chatgptnative.MainActivity">
 
             <meta-data
                 android:name="android.app.shortcuts"
@@ -212,12 +223,6 @@
             android:enabled="true"
             android:exported="false" />
 
-        <activity
-            android:name="com.mawaqiti.chatgptnative.MainActivity"
-            android:exported="false"
-            android:label="مساعد ChatGPT"
-            android:theme="@style/AppTheme"
-            android:windowSoftInputMode="adjustResize" />
     </application>
 
 </manifest>

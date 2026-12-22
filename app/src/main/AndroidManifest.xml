@@ -10,6 +10,7 @@
         </intent>
     </queries>
     <application
+        android:name=".AgentApplication"
         android:allowBackup="false"
         android:label="مساعد ChatGPT"
         android:theme="@style/AppTheme"

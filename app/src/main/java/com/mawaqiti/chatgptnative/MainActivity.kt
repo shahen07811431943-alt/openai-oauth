@@ -1034,7 +1034,7 @@ class MainActivity : Activity() {
                     try {
                         val raw = Base64.decode(audio.dataUri.substringAfter("base64,"), Base64.DEFAULT)
                         audioFile.writeBytes(raw)
-                        acousticReports.add("ملف الصوت: ${audio.name}\\n" + AudioFeatureAnalyzer.analyze(audioFile))
+                        acousticReports.add("ملف الصوت: ${audio.name}\n" + AudioFeatureAnalyzer.analyze(audioFile))
                     } catch (audioError: Exception) {
                         acousticReports.add("تعذر تحليل ${audio.name} محلياً: ${safeError(audioError)}. لا تخمّن خصائص الصوت.")
                     } finally { audioFile.delete() }
@@ -1042,9 +1042,9 @@ class MainActivity : Activity() {
                 if (acousticReports.isNotEmpty()) {
                     val baseText = contentParts.getJSONObject(0).optString("text")
                     contentParts.getJSONObject(0).put("text", baseText +
-                        "\\n\\nتقرير القياسات الصوتية المستخرج محلياً من التسجيلات المرفقة:\\n" +
-                        acousticReports.joinToString("\\n\\n") +
-                        "\\n\\nحلّل هذه القياسات للمستخدم باللغة العربية، وميّز بوضوح بين القياسات الموضوعية والانطباعات الذاتية. لا تدّع أنك استمعت إلى الموجة الصوتية مباشرة.")
+                        "\n\nتقرير القياسات الصوتية المستخرج محلياً من التسجيلات المرفقة:\n" +
+                        acousticReports.joinToString("\n\n") +
+                        "\n\nحلّل هذه القياسات للمستخدم باللغة العربية، وميّز بوضوح بين القياسات الموضوعية والانطباعات الذاتية. لا تدّع أنك استمعت إلى الموجة الصوتية مباشرة.")
                 }
                 var auth = session ?: throw Exception("سجّل الدخول أولاً")
                 if (auth.expiresAt < System.currentTimeMillis() + 60_000 && auth.refresh != null) auth = refreshSession()

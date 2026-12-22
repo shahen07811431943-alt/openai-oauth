@@ -20,6 +20,7 @@ import java.util.concurrent.TimeUnit
 class AgentTaskForegroundService : Service() {
     private val monitor = Executors.newSingleThreadScheduledExecutor()
     @Volatile private var stopping = false
+    @Volatile private var monitorScheduled = false
 
     override fun onCreate() {
         super.onCreate()
@@ -31,7 +32,9 @@ class AgentTaskForegroundService : Service() {
         val title = intent?.getStringExtra(EXTRA_TITLE).orEmpty().ifBlank { "مهمة الوكيل قيد التنفيذ" }
         startForeground(NOTIFICATION_ID, notification(title))
         if (monitor.isShutdown) return START_NOT_STICKY
-        monitor.scheduleWithFixedDelay({
+        if (!monitorScheduled) {
+            monitorScheduled = true
+            monitor.scheduleWithFixedDelay({
             if (stopping) return@scheduleWithFixedDelay
             try {
                 val active = AgentTaskStore(this).activeTaskCount()
@@ -48,7 +51,8 @@ class AgentTaskForegroundService : Service() {
             } catch (_: Exception) {
                 // Keep the foreground notification visible if the task journal is temporarily unavailable.
             }
-        }, 5, 8, TimeUnit.SECONDS)
+            }, 5, 8, TimeUnit.SECONDS)
+        }
         return START_STICKY
     }
 

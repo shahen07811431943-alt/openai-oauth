@@ -1,5 +1,6 @@
 package com.mawaqiti.chatgptnative
 
+import android.app.Activity
 import android.app.Application
 import android.content.SharedPreferences
 import android.os.Bundle
@@ -23,7 +24,7 @@ class AgentApplication : Application() {
         val last = lastAssistantAnswer(key) ?: return@OnSharedPreferenceChangeListener
         if (last == lastNotifiedAnswer) return@OnSharedPreferenceChangeListener
         lastNotifiedAnswer = last
-        AgentNotifier.notify(this, MainActivity.NOTIFY_ANSWER, "ردّ الوكيل جاهز", last.lineSequence().firstOrNull()?.take(200) ?: last.take(200))
+        AgentNotifier.notify(this, AgentNotifier.NOTIFY_ANSWER, "ردّ الوكيل جاهز", last.lineSequence().firstOrNull()?.take(200) ?: last.take(200))
     }
 
     override fun onCreate() {
@@ -34,13 +35,13 @@ class AgentApplication : Application() {
         lastNotifiedAnswer = lastAssistantAnswer("ui_" + (p.getString("active_conversation", "default") ?: "default"))
         p.registerOnSharedPreferenceChangeListener(listener)
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
-            override fun onActivityStarted(activity: android.app.Activity) { startedActivities++ }
-            override fun onActivityStopped(activity: android.app.Activity) { if (startedActivities > 0) startedActivities-- }
-            override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: Bundle?) {}
-            override fun onActivityResumed(activity: android.app.Activity) {}
-            override fun onActivityPaused(activity: android.app.Activity) {}
-            override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: Bundle) {}
-            override fun onActivityDestroyed(activity: android.app.Activity) {}
+            override fun onActivityStarted(activity: Activity) { startedActivities++ }
+            override fun onActivityStopped(activity: Activity) { if (startedActivities > 0) startedActivities-- }
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+            override fun onActivityResumed(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) {}
         })
     }
 

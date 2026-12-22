@@ -663,7 +663,7 @@ class MainActivity : Activity() {
         } ?: (uri.lastPathSegment ?: "attachment")
         val kind = when {
             mime in setOf("image/jpeg", "image/png", "image/webp", "image/gif") -> "image"
-            mime in setOf("audio/mpeg", "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/wav", "audio/x-wav", "audio/webm", "audio/ogg") -> "audio"
+            mime.startsWith("audio/") || name.substringAfterLast('.', "").lowercase(Locale.ROOT) in setOf("mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "amr", "3gp", "webm", "aiff", "wma") -> "audio"
             mime == "application/pdf" || mime.startsWith("text/") ||
                 mime in setOf("application/json", "application/xml", "application/msword",
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -1005,16 +1005,9 @@ class MainActivity : Activity() {
             when (file.kind) {
                 "image" -> contentParts.put(JSONObject().put("type", "input_image").put("image_url", file.dataUri).put("detail", "auto"))
                 "audio" -> {
-                    val audioType = when (file.mime) {
-                        "audio/mpeg" -> "audio/mpeg"
-                        "audio/mp4", "audio/m4a", "audio/x-m4a" -> "audio/mp4"
-                        "audio/wav", "audio/x-wav" -> "audio/wav"
-                        "audio/webm" -> "audio/webm"
-                        "audio/ogg" -> "audio/ogg"
-                        else -> null
-                    } ?: throw IllegalArgumentException("صيغة الصوت غير مدعومة: ${file.mime}")
-                    contentParts.put(JSONObject().put("type", "input_audio").put("audio_url", file.dataUri)
-                        .put("format", JSONObject().put("type", audioType)))
+                    // The selected Codex model may reject input_audio. Analyze the decoded
+                    // waveform locally, then give the same model a measured acoustic report.
+                    // Never send unsupported raw audio to the chat model.
                 }
                 "file" -> contentParts.put(JSONObject().put("type", "input_file").put("filename", file.name).put("file_data", file.dataUri))
             }
@@ -1035,6 +1028,24 @@ class MainActivity : Activity() {
         sendButton.isEnabled = false
         worker.execute {
             try {
+                var acousticReports = mutableListOf<String>()
+                attachmentsForRequest.filter { it.kind == "audio" }.forEachIndexed { index, audio ->
+                    val audioFile = java.io.File(cacheDir, "voice_analysis_${System.currentTimeMillis()}_$index")
+                    try {
+                        val raw = Base64.decode(audio.dataUri.substringAfter("base64,"), Base64.DEFAULT)
+                        audioFile.writeBytes(raw)
+                        acousticReports.add("ملف الصوت: ${audio.name}\\n" + AudioFeatureAnalyzer.analyze(audioFile))
+                    } catch (audioError: Exception) {
+                        acousticReports.add("تعذر تحليل ${audio.name} محلياً: ${safeError(audioError)}. لا تخمّن خصائص الصوت.")
+                    } finally { audioFile.delete() }
+                }
+                if (acousticReports.isNotEmpty()) {
+                    val baseText = contentParts.getJSONObject(0).optString("text")
+                    contentParts.getJSONObject(0).put("text", baseText +
+                        "\\n\\nتقرير القياسات الصوتية المستخرج محلياً من التسجيلات المرفقة:\\n" +
+                        acousticReports.joinToString("\\n\\n") +
+                        "\\n\\nحلّل هذه القياسات للمستخدم باللغة العربية، وميّز بوضوح بين القياسات الموضوعية والانطباعات الذاتية. لا تدّع أنك استمعت إلى الموجة الصوتية مباشرة.")
+                }
                 var auth = session ?: throw Exception("سجّل الدخول أولاً")
                 if (auth.expiresAt < System.currentTimeMillis() + 60_000 && auth.refresh != null) auth = refreshSession()
                 val body = JSONObject()

@@ -243,14 +243,14 @@ internal object CodexToolRuntime {
      * This can be called after the Android process has been recreated.
      */
     private fun recoverJobs(a: Activity): String {
-        val command = "d=" + quote(JOBS_HOME) + "; [ -d \\"\\$d\\" ] || { echo NO_JOBS; exit 0; }; " +
-            "for f in \\"\\$d\\"/*/task_id; do [ -f \\"\\$f\\" ] || continue; " +
-            "dir=\\$(dirname -- \\"\\$f\\"); id=\\$(basename -- \\"\\$dir\\"); " +
-            "task=\\$(cat \\"\\$f\\" 2>/dev/null); " +
-            "if [ -f \\"\\$dir/exit_code\\" ]; then state=completed; code=\\$(cat \\"\\$dir/exit_code\\"); " +
-            "elif [ -f \\"\\$dir/pid\\" ] && kill -0 \\"\\$(cat \\"\\$dir/pid\\")\\" 2>/dev/null; then state=running; code=; " +
+        val command = "d=" + quote(JOBS_HOME) + "; [ -d \"\$d\" ] || { echo NO_JOBS; exit 0; }; " +
+            "for f in \"\$d\"/*/task_id; do [ -f \"\$f\" ] || continue; " +
+            "dir=\$(dirname -- \"\$f\"); id=\$(basename -- \"\$dir\"); " +
+            "task=\$(cat \"\$f\" 2>/dev/null); " +
+            "if [ -f \"\$dir/exit_code\" ]; then state=completed; code=\$(cat \"\$dir/exit_code\"); " +
+            "elif [ -f \"\$dir/pid\" ] && kill -0 \"\$(cat \"\$dir/pid\")\" 2>/dev/null; then state=running; code=; " +
             "else state=unknown; code=; fi; " +
-            "printf 'TASK=%s|JOB=%s|STATE=%s|EXIT=%s\\n' \\"\\$task\\" \\"\\$id\\" \\"\\$state\\" \\"\\$code\\"; done"
+            "printf 'TASK=%s|JOB=%s|STATE=%s|EXIT=%s\n' \"\$task\" \"\$id\" \"\$state\" \"\$code\"; done"
         val raw = runTermux(a, command, null, 45, "استعادة المهام بعد إعادة التشغيل")
         return try {
             val output = JSONObject(raw)
@@ -271,7 +271,7 @@ internal object CodexToolRuntime {
                     state == "completed" -> AgentTaskStore.STATUS_FAILED
                     else -> AgentTaskStore.STATUS_UNKNOWN
                 }
-                if (AgentTaskStore(a).updateTask(taskId, durableState, "job_id=$jobId\\nexit_code=$exit")) updated++
+                if (AgentTaskStore(a).updateTask(taskId, durableState, "job_id=$jobId\nexit_code=$exit")) updated++
             }
             output.put("reconciled_tasks", updated)
                 .put("message", "تمت مطابقة سجلات Termux مع قاعدة المهام الدائمة.")

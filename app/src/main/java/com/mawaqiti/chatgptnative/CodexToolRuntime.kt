@@ -22,6 +22,10 @@ internal object CodexToolRuntime {
         put(fn("termux_list_jobs", "List persistent background jobs, their state, exit codes and latest log lines, including after app restart.", empty()))
         put(fn("termux_recover_jobs", "Reconcile saved task records with Termux job directories after app restart and update durable states.", empty()))
         put(fn("termux_list_saved_tasks", "Read durable local task history and current statuses saved in SQLite.", empty()))
+        put(fn("agent_memory_save", "Save a non-secret project decision, architecture note, constraint or progress fact for future sessions.", obj("project_key" to str("Stable project identifier or path"), "title" to str("Short memory title"), "content" to str("Useful non-secret memory content"), "tags" to str("Optional comma-separated search tags"), req = listOf("project_key", "title", "content"))))
+        put(fn("agent_memory_search", "Search durable project memories before asking the user to repeat known project context.", obj("query" to str("Search terms"), "project_key" to str("Optional project identifier filter"))))
+        put(fn("agent_skill_save", "Save a reusable, human-readable workflow skill. This stores instructions only; it never executes downloaded code automatically.", obj("name" to str("Unique skill name"), "description" to str("When this skill should be used"), "instructions" to str("Reusable step-by-step instructions and validation criteria"), "tags" to str("Optional comma-separated tags"), req = listOf("name", "description", "instructions"))))
+        put(fn("agent_skill_list", "Find reusable workflow skills and retrieve their instructions.", obj("query" to str("Optional name, description or tag filter"))))
         put(fn("termux_list_workspaces", "List project workspaces previously remembered by the agent.", empty()))
         put(fn("termux_remember_workspace", "Persist a project path, label and non-secret notes for future sessions.", obj("path" to str("Project directory"), "label" to str("Project name"), "notes" to str("Non-secret project notes"), req = listOf("path", "label"))))
         put(fn("termux_write_file", "Create or atomically replace a UTF-8 text file inside the approved workspace.", obj("path" to str("Destination file path"), "content" to str("Complete UTF-8 file contents"), req = listOf("path", "content"))))
@@ -86,6 +90,34 @@ internal object CodexToolRuntime {
             "termux_workspace_summary" -> runTermux(activity,
                 "printf '%s\\n' '--- OS ---'; uname -a; printf '%s\\n' '--- STORAGE ---'; df -h \$HOME /storage/emulated/0 2>&1 | head -n 10; printf '%s\\n' '--- HOME DIRECTORIES ---'; find \$HOME -mindepth 1 -maxdepth 1 -type d -print 2>/dev/null | head -n 80; printf '%s\\n' '--- GIT REPOSITORIES ---'; find \$HOME -mindepth 2 -maxdepth 5 -type d -name .git -print 2>/dev/null | head -n 80; printf '%s\\n' '--- TOOLCHAIN ---'; for x in bash pkg apt python python3 git node npm clang make cmake ruby perl java javac gradle adb gh; do command -v \$x 2>/dev/null || true; done",
                 null, 90, "ملخص مساحة العمل")
+            "agent_memory_save" -> {
+                val project = args.optString("project_key").trim()
+                val title = args.optString("title").trim()
+                val content = args.optString("content").trim()
+                if (content.contains(Regex("(?i)(api[_ -]?key|access[_ -]?token|refresh[_ -]?token|password)\\s*[:=]"))) {
+                    error("رفض حفظ بيانات اعتماد أو أسرار في ذاكرة المشروع.")
+                } else {
+                    val saved = AgentKnowledgeStore(activity).saveMemory(project, title, content, args.optString("tags"))
+                    JSONObject().put("ok", saved).put("project_key", project).put("title", title).toString()
+                }
+            }
+            "agent_memory_search" -> {
+                val items = AgentKnowledgeStore(activity).searchMemory(
+                    args.optString("query"), args.optString("project_key"), 20
+                )
+                JSONObject().put("memories", items).put("count", items.length()).toString()
+            }
+            "agent_skill_save" -> {
+                val saved = AgentKnowledgeStore(activity).saveSkill(
+                    args.optString("name"), args.optString("description"),
+                    args.optString("instructions"), args.optString("tags")
+                )
+                JSONObject().put("ok", saved).put("name", args.optString("name")).toString()
+            }
+            "agent_skill_list" -> {
+                val items = AgentKnowledgeStore(activity).listSkills(args.optString("query"), 50)
+                JSONObject().put("skills", items).put("count", items.length()).toString()
+            }
             "termux_list_jobs" -> runTermux(activity, listJobsCommand(), null, 35, "قائمة عمليات الوكيل")
             "termux_recover_jobs" -> recoverJobs(activity)
             "termux_list_saved_tasks" -> { val tasks = AgentTaskStore(activity).recentTasks(100); JSONObject().put("tasks", tasks).put("count", tasks.length()).toString() }

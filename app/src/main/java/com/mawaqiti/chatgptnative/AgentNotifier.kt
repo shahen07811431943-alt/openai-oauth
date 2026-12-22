@@ -20,6 +20,8 @@ import androidx.core.content.ContextCompat
 object AgentNotifier {
     const val CHANNEL_ID = "agent_updates"
     const val PERMISSION_REQUEST = 7104
+    const val NOTIFY_ANSWER = 8201
+    const val NOTIFY_FAILURE = 8202
     private const val MAX_TITLE = 80
     private const val MAX_TEXT = 240
 

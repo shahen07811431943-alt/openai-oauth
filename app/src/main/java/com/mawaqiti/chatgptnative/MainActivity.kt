@@ -651,7 +651,7 @@ class MainActivity : Activity() {
         } ?: (uri.lastPathSegment ?: "attachment")
         val kind = when {
             mime.startsWith("image/") -> "image"
-            mime.startsWith("audio/") -> "audio"
+            mime in setOf("audio/mpeg", "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/wav", "audio/x-wav", "audio/webm", "audio/ogg") -> "audio"
             mime == "application/pdf" || mime.startsWith("text/") ||
                 mime in setOf("application/json", "application/xml", "application/msword",
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -699,19 +699,19 @@ class MainActivity : Activity() {
         if (resultCode != RESULT_OK || data == null) return
         when (requestCode) {
             FILE_REQUEST -> {
-                val uri = data.data ?: return
-                try {
-                    val content = contentResolver.openInputStream(uri)?.use { stream ->
-                        val bytes = stream.readBytes()
-                        if (bytes.size > 150_000) throw Exception("الملف أكبر من الحد المسموح 150 كيلوبايت")
-                        String(bytes, StandardCharsets.UTF_8)
-                    } ?: throw Exception("تعذر قراءة الملف")
-                    attachedContext = content
-                    Toast.makeText(this, "تم إرفاق محتوى الملف بالمحادثة.", Toast.LENGTH_SHORT).show()
-                    if (currentScreen == "files") showScreen("files")
-                } catch (e: Exception) {
-                    Toast.makeText(this, "تعذر إرفاق الملف: ${safeError(e)}", Toast.LENGTH_LONG).show()
+                val uris = mutableListOf<android.net.Uri>()
+                data.clipData?.let { clip ->
+                    for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri)
                 }
+                if (uris.isEmpty()) data.data?.let { uris.add(it) }
+                var added = 0
+                uris.forEach { uri ->
+                    try { importAttachment(uri); added++ }
+                    catch (e: Exception) {
+                        Toast.makeText(this, "تعذر إرفاق الملف: ${safeError(e)}", Toast.LENGTH_LONG).show()
+                    }
+                }
+                if (added > 0) Toast.makeText(this, "تمت إضافة $added مرفق. ستُرسل مع رسالتك.", Toast.LENGTH_SHORT).show()
             }
             SPEECH_REQUEST -> {
                 val spoken = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()

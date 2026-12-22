@@ -644,6 +644,18 @@ class MainActivity : Activity() {
         startActivityForResult(intent, FILE_REQUEST)
     }
 
+    private fun audioMimeFor(file: ChatAttachment): String {
+        val ext = file.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return when {
+            file.mime.equals("audio/mpeg", true) || ext == "mp3" -> "audio/mpeg"
+            file.mime.equals("audio/wav", true) || file.mime.equals("audio/x-wav", true) || ext in setOf("wav", "wave") -> "audio/wav"
+            file.mime.equals("audio/mp4", true) || file.mime.equals("audio/x-m4a", true) || ext in setOf("m4a", "mp4") -> "audio/mp4"
+            file.mime.equals("audio/webm", true) || ext == "webm" -> "audio/webm"
+            file.mime.equals("audio/ogg", true) || file.mime.equals("application/ogg", true) || ext in setOf("ogg", "oga") -> "audio/ogg"
+            else -> file.mime.lowercase(Locale.ROOT)
+        }
+    }
+
     private fun refreshAttachmentSummary() {
         val view = attachmentSummary ?: return
         if (pendingAttachments.isEmpty()) {
@@ -1005,12 +1017,21 @@ class MainActivity : Activity() {
             when (file.kind) {
                 "image" -> contentParts.put(JSONObject().put("type", "input_image").put("image_url", file.dataUri).put("detail", "auto"))
                 "audio" -> {
-                    // The selected Codex model may reject input_audio. Analyze the decoded
-                    // waveform locally, then give the same model a measured acoustic report.
-                    // Never send unsupported raw audio to the chat model.
+                    val audioMime = audioMimeFor(file)
+                    if (audioMime !in setOf("audio/wav", "audio/mpeg", "audio/mp4", "audio/webm", "audio/ogg")) {
+                        prompt.error = "صيغة الصوت ${file.name} غير مدعومة للإرسال المباشر. استخدم MP3 أو WAV أو M4A أو WebM أو OGG."
+                        return
+                    }
+                    contentParts.put(JSONObject()
+                        .put("type", "input_audio")
+                        .put("audio_url", "data:$audioMime;base64," + file.dataUri.substringAfter("base64,", "")))
                 }
                 "file" -> contentParts.put(JSONObject().put("type", "input_file").put("filename", file.name).put("file_data", file.dataUri))
             }
+        }
+        if (attachmentsForRequest.any { it.kind == "audio" }) {
+            val audioPrompt = "حلّل التسجيل الصوتي المرفق مباشرةً من الإشارة الصوتية، ولا تفترض أنك استمعت إليه إذا لم يدعم المسار ذلك. صف محتوى الكلام أو الموسيقى والأصوات الخلفية، والنبرة وطبقة الصوت والإيقاع والسرعة والتوقفات والوضوح والتشويش. ميّز بين ما تسمعه فعلاً وما لا يمكن الجزم به."
+            contentParts.getJSONObject(0).put("text", text + "\n\n" + audioPrompt)
         }
         if (models.isEmpty()) { status.text = "سجّل الدخول وحمّل النماذج من الإعدادات أولاً"; return }
         val model = selectedModel?.takeIf { models.contains(it) } ?: models.first()
@@ -1028,24 +1049,6 @@ class MainActivity : Activity() {
         sendButton.isEnabled = false
         worker.execute {
             try {
-                var acousticReports = mutableListOf<String>()
-                attachmentsForRequest.filter { it.kind == "audio" }.forEachIndexed { index, audio ->
-                    val audioFile = java.io.File(cacheDir, "voice_analysis_${System.currentTimeMillis()}_$index")
-                    try {
-                        val raw = Base64.decode(audio.dataUri.substringAfter("base64,"), Base64.DEFAULT)
-                        audioFile.writeBytes(raw)
-                        acousticReports.add("ملف الصوت: ${audio.name}\n" + AudioFeatureAnalyzer.analyze(audioFile))
-                    } catch (audioError: Exception) {
-                        acousticReports.add("تعذر تحليل ${audio.name} محلياً: ${safeError(audioError)}. لا تخمّن خصائص الصوت.")
-                    } finally { audioFile.delete() }
-                }
-                if (acousticReports.isNotEmpty()) {
-                    val baseText = contentParts.getJSONObject(0).optString("text")
-                    contentParts.getJSONObject(0).put("text", baseText +
-                        "\n\nتقرير القياسات الصوتية المستخرج محلياً من التسجيلات المرفقة:\n" +
-                        acousticReports.joinToString("\n\n") +
-                        "\n\nحلّل هذه القياسات للمستخدم باللغة العربية، وميّز بوضوح بين القياسات الموضوعية والانطباعات الذاتية. لا تدّع أنك استمعت إلى الموجة الصوتية مباشرة.")
-                }
                 var auth = session ?: throw Exception("سجّل الدخول أولاً")
                 if (auth.expiresAt < System.currentTimeMillis() + 60_000 && auth.refresh != null) auth = refreshSession()
                 val body = JSONObject()

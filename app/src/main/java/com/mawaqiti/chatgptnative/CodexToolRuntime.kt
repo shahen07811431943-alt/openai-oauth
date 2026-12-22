@@ -7,7 +7,9 @@ import android.net.Uri
 import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URL
 import java.util.UUID
+import javax.net.ssl.HttpsURLConnection
 
 /** Android and integrated Termux tools. Termux commands run as the normal app user, never as root. */
 internal object CodexToolRuntime {
@@ -16,6 +18,7 @@ internal object CodexToolRuntime {
         put(fn("get_current_time", "Get local date and time.", empty()))
         put(fn("list_launcher_apps", "List launchable Android apps.", empty()))
         put(fn("open_url", "Open an HTTPS URL after user confirmation.", obj("url" to str("HTTPS URL"), req = listOf("url"))))
+        put(fn("web_fetch", "Fetch a public HTTPS web page or text resource with GET only. No credentials are sent. Returns bounded text.", obj("url" to str("HTTPS URL"), req = listOf("url"))))
         put(fn("open_app", "Open an installed app after user confirmation.", obj("package_name" to str("Package name"), req = listOf("package_name"))))
         put(fn("termux_get_environment", "Inspect Termux OS, architecture, paths, shell and installed developer tools.", empty()))
         put(fn("termux_self_test", "Run a real end-to-end diagnostic through the embedded Termux service and verify stdout, exit code, shell and storage access.", empty()))
@@ -76,14 +79,15 @@ internal object CodexToolRuntime {
             "open_url" -> {
                 val value = args.optString("url").trim(); val uri = Uri.parse(value)
                 if (uri.scheme != "https" || uri.host.isNullOrBlank()) return error("Only valid HTTPS URLs are allowed.")
-                if (!approve("السماح بفتح الرابط؟\\n$value")) return error("User declined the action.")
+                if (!approve("السماح بفتح الرابط؟\n$value")) return error("User declined the action.")
                 activity.startActivity(Intent(Intent.ACTION_VIEW, uri)); JSONObject().put("opened", true).put("url", value).toString()
             }
+            "web_fetch" -> webFetch(args)
             "open_app" -> {
                 val pkg = args.optString("package_name").trim()
                 if (!pkg.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))) return error("Invalid package name.")
                 val launch = activity.packageManager.getLaunchIntentForPackage(pkg) ?: return error("No launchable app found.")
-                if (!approve("السماح بفتح التطبيق؟\\n$pkg")) return error("User declined the action.")
+                if (!approve("السماح بفتح التطبيق؟\n$pkg")) return error("User declined the action.")
                 activity.startActivity(launch); JSONObject().put("opened", true).put("package_name", pkg).toString()
             }
             "termux_get_environment" -> runTermux(activity,
@@ -146,7 +150,7 @@ internal object CodexToolRuntime {
                     ?: return error("Working directory is outside the approved workspace or contains an unsafe path.")
                 val timeout = args.optInt("timeout_seconds", 90).coerceIn(1, 180)
                 if (command.isBlank() || command.length > 20_000) return error("Command must contain 1–20000 characters.")
-                if (TermuxAgentPolicy.requiresApproval(command) && !approve("الأمر قد يحذف بيانات أو يرفع الصلاحيات أو ينقل بيانات إلى الخارج. هل تسمح؟\\n\\n${command.take(1600)}")) {
+                if (TermuxAgentPolicy.requiresApproval(command) && !approve("الأمر قد يحذف بيانات أو يرفع الصلاحيات أو ينقل بيانات إلى الخارج. هل تسمح؟\n\n${command.take(1600)}")) {
                     error("User declined the command.")
                 } else runTermux(activity, workspaceCommand(command, cwd), null, timeout, "تنفيذ أمر Termux")
             }
@@ -156,7 +160,7 @@ internal object CodexToolRuntime {
                 val cwd = if (cwdRaw == null) TERMUX_HOME else TermuxAgentPolicy.normalizeWorkspacePath(cwdRaw)
                     ?: return error("Working directory is outside the approved workspace or contains an unsafe path.")
                 if (command.isBlank() || command.length > 20_000) return error("Command must contain 1–20000 characters.")
-                if (TermuxAgentPolicy.requiresApproval(command) && !approve("This command may delete data, escalate privileges or transfer data outside. Allow it?\\n\\n" + command.take(1600))) {
+                if (TermuxAgentPolicy.requiresApproval(command) && !approve("This command may delete data, escalate privileges or transfer data outside. Allow it?\n\n" + command.take(1600))) {
                     error("User declined the command.")
                 } else startJob(activity, command, cwd)
             }
@@ -201,7 +205,7 @@ internal object CodexToolRuntime {
             "termux_read_file" -> {
                 val path = TermuxAgentPolicy.normalizeWorkspacePath(args.optString("path").trim())
                     ?: return error("قراءة الملفات متاحة داخل Termux home أو shared storage فقط.")
-                if (TermuxAgentPolicy.isSensitivePath(path) && !approve("الملف قد يحتوي مفاتيح أو بيانات دخول. هل تسمح بقراءته؟\\n$path")) error("User declined sensitive file access.")
+                if (TermuxAgentPolicy.isSensitivePath(path) && !approve("الملف قد يحتوي مفاتيح أو بيانات دخول. هل تسمح بقراءته؟\n$path")) error("User declined sensitive file access.")
                 else runTermux(activity, guardedExistingPath(path, "cat -- \$TARGET"), null, 45, "قراءة ملف Termux")
             }
             "termux_installed_packages" -> runTermux(activity, "dpkg-query -W 2>/dev/null | head -n 300", null, 45, "قائمة حزم Termux")
@@ -215,13 +219,64 @@ internal object CodexToolRuntime {
     } catch (e: Exception) { error(e.message ?: e.javaClass.simpleName) }
     }
 
+    private fun webFetch(args: JSONObject): String {
+        val value = args.optString("url").trim()
+        val uri = Uri.parse(value)
+        if (uri.scheme != "https" || uri.host.isNullOrBlank()) return error("Only valid HTTPS URLs are allowed.")
+        val conn = (URL(value).openConnection() as HttpsURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 20_000
+            readTimeout = 30_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "ChatGPTNativeAndroid/agent")
+            setRequestProperty("Accept", "text/html,text/plain,application/json;q=0.9,*/*;q=0.5")
+        }
+        return try {
+            val code = conn.responseCode
+            val contentType = conn.contentType.orEmpty()
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val out = java.io.ByteArrayOutputStream()
+            var total = 0
+            if (stream != null) stream.use { input ->
+                val buffer = ByteArray(8192)
+                while (total < MAX_FETCH_BYTES) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    val take = minOf(read, MAX_FETCH_BYTES - total)
+                    out.write(buffer, 0, take)
+                    total += take
+                }
+            }
+            var text = out.toString(Charsets.UTF_8.name())
+            if (contentType.contains("html")) text = stripHtml(text)
+            val textTruncated = text.length > MAX_FETCH_CHARS
+            val safeText = if (textTruncated) text.take(MAX_FETCH_CHARS) else text
+            JSONObject().put("ok", code in 200..299).put("http_status", code)
+                .put("url", value).put("content_type", contentType)
+                .put("text", safeText)
+                .put("truncated", textTruncated || total >= MAX_FETCH_BYTES)
+                .toString()
+        } catch (e: Exception) {
+            error("تعذر جلب الصفحة: " + (e.message ?: e.javaClass.simpleName))
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun stripHtml(html: String): String =
+        html.replace(Regex("(?is)<(script|style)[^>]*>.*?</\\1>"), " ")
+            .replace(Regex("(?s)<[^>]+>"), " ")
+            .replace(Regex("[ \\t\\r]+"), " ")
+            .replace(Regex("\\n\\s*\\n+"), "\n\n")
+            .trim()
+
     private fun startJob(a: Activity, command: String, cwd: String): String {
         val id = UUID.randomUUID().toString().replace("-", "")
         val dir = JOBS_HOME + "/" + id
         val durableTaskId = try {
             AgentTaskStore(a).createTask(
                 "Termux background job",
-                "job_id=$id\\nworking_directory=$cwd\\ncommand=${command.take(6000)}",
+                "job_id=$id\njob_dir=$dir\nworking_directory=$cwd\ncommand=${command.take(6000)}",
                 AgentTaskStore.STATUS_RUNNING
             )
         } catch (e: Exception) {
@@ -262,6 +317,8 @@ internal object CodexToolRuntime {
     private const val TERMUX_HOME = TermuxAgentPolicy.HOME
     private const val JOBS_HOME = TERMUX_HOME + "/.chatgpt-agent/jobs"
     private const val WORKSPACES_HOME = TERMUX_HOME + "/.chatgpt-agent/workspaces"
+    private const val MAX_FETCH_BYTES = 2_000_000
+    private const val MAX_FETCH_CHARS = 60_000
 
     /** Canonical physical-path check prevents ../ and symlink escapes from the shared workspace. */
     private fun workspaceCase(target: String = "\$TARGET"): String =
@@ -360,7 +417,7 @@ internal object CodexToolRuntime {
         val content = args.optString("content")
         if (content.length > 120_000) return error("حجم الملف يتجاوز 120000 حرف.")
         if (TermuxAgentPolicy.isSensitivePath(path) &&
-            !approve("الملف يبدو حساساً وقد يحتوي بيانات دخول. هل تسمح بكتابته؟\\n$path")) {
+            !approve("الملف يبدو حساساً وقد يحتوي بيانات دخول. هل تسمح بكتابته؟\n$path")) {
             return error("User declined sensitive file write.")
         }
         val parent = path.substringBeforeLast('/', "")
@@ -379,7 +436,7 @@ internal object CodexToolRuntime {
         val path = TermuxAgentPolicy.normalizeWorkspacePath(args.optString("path"))
             ?: return error("المسار خارج مساحة العمل المسموحة أو غير صالح.")
         if (TermuxAgentPolicy.isWorkspaceRoot(path)) return error("حذف جذر مساحة العمل ممنوع.")
-        if (!approve("سيتم حذف هذا المسار نهائياً من مساحة العمل. هل توافق؟\\n$path")) return error("User declined deletion.")
+        if (!approve("سيتم حذف هذا المسار نهائياً من مساحة العمل. هل توافق؟\n$path")) return error("User declined deletion.")
         val command = "TARGET=\$(realpath -e -- " + quote(path) + ") || exit 2; " + workspaceCase() +
             "; rm -rf -- \$TARGET && echo PATH_DELETED"
         return runTermux(a, command, null, 45, "حذف ملف أو مجلد")

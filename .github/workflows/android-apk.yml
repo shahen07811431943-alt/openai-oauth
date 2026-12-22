@@ -65,12 +65,20 @@ jobs:
         run: |
           APK="third_party/termux-app/app/build/outputs/apk/debug/termux-app_debug_universal.apk"
           test -s "$APK"
-          sha256sum "$APK"
+          sha256sum "$APK" | tee "$APK.sha256"
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          test -x "$AAPT"
+          "$AAPT" dump badging "$APK" > /tmp/apk-badging.txt
+          grep -q "^package:" /tmp/apk-badging.txt
+          grep -q "^sdkVersion:" /tmp/apk-badging.txt
+          echo "APK manifest metadata verified"
 
       - name: Upload installable APK
         uses: actions/upload-artifact@v4
         with:
           name: termux-chatgpt-unified-debug-apk
-          path: third_party/termux-app/app/build/outputs/apk/debug/termux-app_debug_universal.apk
+          path: |
+            third_party/termux-app/app/build/outputs/apk/debug/termux-app_debug_universal.apk
+            third_party/termux-app/app/build/outputs/apk/debug/termux-app_debug_universal.apk.sha256
           if-no-files-found: error
           retention-days: 14

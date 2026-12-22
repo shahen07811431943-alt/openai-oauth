@@ -44,6 +44,19 @@ class TermuxAgentPolicyTest {
         assertEquals("'a'\\''b'", TermuxAgentPolicy.shellQuote("a'b"))
     }
 
+    @Test fun rejectsControlCharactersAndMalformedPaths() {
+        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("project\\nmalicious"))
+        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("project\\rmalicious"))
+        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("project\\u0000malicious"))
+        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("/storage/emulated/0/../../system"))
+    }
+
+    @Test fun workspaceRootAndPathBoundaryChecksAreExact() {
+        assertTrue(TermuxAgentPolicy.isWorkspacePath(TermuxAgentPolicy.SHARED))
+        assertFalse(TermuxAgentPolicy.isWorkspacePath(TermuxAgentPolicy.SHARED + "evil"))
+        assertFalse(TermuxAgentPolicy.isWorkspacePath(TermuxAgentPolicy.HOME + "evil"))
+    }
+
     @Test fun validatesJobIdentifiers() {
         assertTrue(TermuxAgentPolicy.isValidJobId("0123456789abcdef0123456789abcdef"))
         assertFalse(TermuxAgentPolicy.isValidJobId("../etc/passwd"))

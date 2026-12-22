@@ -662,7 +662,7 @@ class MainActivity : Activity() {
             if (c.moveToFirst()) c.getString(0) else null
         } ?: (uri.lastPathSegment ?: "attachment")
         val kind = when {
-            mime.startsWith("image/") -> "image"
+            mime in setOf("image/jpeg", "image/png", "image/webp", "image/gif") -> "image"
             mime in setOf("audio/mpeg", "audio/mp4", "audio/m4a", "audio/x-m4a", "audio/wav", "audio/x-wav", "audio/webm", "audio/ogg") -> "audio"
             mime == "application/pdf" || mime.startsWith("text/") ||
                 mime in setOf("application/json", "application/xml", "application/msword",

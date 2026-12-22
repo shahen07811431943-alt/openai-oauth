@@ -1,6 +1,7 @@
 package com.mawaqiti.chatgptnative
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -254,7 +255,7 @@ internal object CodexToolRuntime {
     private fun validJobId(value: String): String? =
         value.trim().takeIf { TermuxAgentPolicy.isValidJobId(it) }
 
-    private fun runTermux(a: Activity, command: String, cwd: String?, timeout: Int, label: String): String {
+    private fun runTermux(a: Context, command: String, cwd: String?, timeout: Int, label: String): String {
         val r = TermuxAgentBridge.run(a, command, cwd, timeout)
         r.put("command_label", label)
         return r.toString()
@@ -296,9 +297,9 @@ internal object CodexToolRuntime {
      * Reconciles durable SQLite task rows against Termux's on-disk job journal.
      * This can be called after the Android process has been recreated.
      */
-    internal fun recoverPersistedJobs(activity: Activity): String = recoverJobs(activity)
+    internal fun recoverPersistedJobs(context: Context): String = recoverJobs(context)
 
-    private fun recoverJobs(a: Activity): String {
+    private fun recoverJobs(a: Context): String {
         val command = "d=" + quote(JOBS_HOME) + "; [ -d \"\$d\" ] || { echo NO_JOBS; exit 0; }; " +
             "for f in \"\$d\"/*/task_id; do [ -f \"\$f\" ] || continue; " +
             "dir=\$(dirname -- \"\$f\"); id=\$(basename -- \"\$dir\"); " +

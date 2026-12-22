@@ -7,7 +7,9 @@ import android.net.Uri
 import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URL
 import java.util.UUID
+import javax.net.ssl.HttpsURLConnection
 
 /** Android and integrated Termux tools. Termux commands run as the normal app user, never as root. */
 internal object CodexToolRuntime {
@@ -16,6 +18,7 @@ internal object CodexToolRuntime {
         put(fn("get_current_time", "Get local date and time.", empty()))
         put(fn("list_launcher_apps", "List launchable Android apps.", empty()))
         put(fn("open_url", "Open an HTTPS URL after user confirmation.", obj("url" to str("HTTPS URL"), req = listOf("url"))))
+        put(fn("web_fetch", "Fetch a public HTTPS web page or text resource with GET only. No credentials are sent. Returns bounded text.", obj("url" to str("HTTPS URL"), req = listOf("url"))))
         put(fn("open_app", "Open an installed app after user confirmation.", obj("package_name" to str("Package name"), req = listOf("package_name"))))
         put(fn("termux_get_environment", "Inspect Termux OS, architecture, paths, shell and installed developer tools.", empty()))
         put(fn("termux_self_test", "Run a real end-to-end diagnostic through the embedded Termux service and verify stdout, exit code, shell and storage access.", empty()))
@@ -47,6 +50,17 @@ internal object CodexToolRuntime {
         put(fn("termux_read_file", "Read UTF-8 text files in Termux home or shared storage; credential-like files require confirmation.", obj("path" to str("File path"), req = listOf("path"))))
         put(fn("termux_installed_packages", "List installed Termux packages.", empty()))
         put(fn("termux_search_packages", "Search available Termux packages.", obj("query" to str("Package search phrase"), req = listOf("query"))))
+        put(fn("termux_install_package", "Install a Termux package from the official pkg repositories: any language runtime, compiler, library or tool. Requires user approval.", obj("package" to str("Termux package name, e.g. python, nodejs, golang, rust, clang"), req = listOf("package"))))
+        put(fn("termux_create_tool", "Create a reusable tool in the agent's own tool factory under Termux home. Saves the source and run command, then runs the test. A tool can run only after its test passes.", obj(
+            "name" to str("Tool name: lowercase letters, digits, _ or -, starting with a letter"),
+            "description" to str("What the tool does and when to use it"),
+            "entry" to str("Source file name, e.g. main.py"),
+            "source" to str("Complete source code of the entry file"),
+            "run_command" to str("Shell command that runs the tool, e.g. python3 main.py. Arguments arrive in the TOOL_ARGS environment variable as JSON"),
+            "test_command" to str("Shell command that verifies the tool; must exit with status zero"),
+            req = listOf("name", "description", "entry", "source", "run_command", "test_command"))))
+        put(fn("termux_list_tools", "List tools built by the agent in its tool factory, with descriptions and run commands.", empty()))
+        put(fn("termux_run_tool", "Run a tested tool from the tool factory. Arguments are passed in the TOOL_ARGS environment variable as a JSON string.", obj("name" to str("Tool name"), "arguments" to str("Optional JSON string of arguments"), req = listOf("name"))))
     }
 
     private fun empty() = JSONObject().put("type", "object").put("properties", JSONObject()).put("required", JSONArray())
@@ -76,14 +90,15 @@ internal object CodexToolRuntime {
             "open_url" -> {
                 val value = args.optString("url").trim(); val uri = Uri.parse(value)
                 if (uri.scheme != "https" || uri.host.isNullOrBlank()) return error("Only valid HTTPS URLs are allowed.")
-                if (!approve("السماح بفتح الرابط؟\\n$value")) return error("User declined the action.")
+                if (!approve("السماح بفتح الرابط؟\n$value")) return error("User declined the action.")
                 activity.startActivity(Intent(Intent.ACTION_VIEW, uri)); JSONObject().put("opened", true).put("url", value).toString()
             }
+            "web_fetch" -> webFetch(args)
             "open_app" -> {
                 val pkg = args.optString("package_name").trim()
                 if (!pkg.matches(Regex("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))) return error("Invalid package name.")
                 val launch = activity.packageManager.getLaunchIntentForPackage(pkg) ?: return error("No launchable app found.")
-                if (!approve("السماح بفتح التطبيق؟\\n$pkg")) return error("User declined the action.")
+                if (!approve("السماح بفتح التطبيق؟\n$pkg")) return error("User declined the action.")
                 activity.startActivity(launch); JSONObject().put("opened", true).put("package_name", pkg).toString()
             }
             "termux_get_environment" -> runTermux(activity,
@@ -146,7 +161,7 @@ internal object CodexToolRuntime {
                     ?: return error("Working directory is outside the approved workspace or contains an unsafe path.")
                 val timeout = args.optInt("timeout_seconds", 90).coerceIn(1, 180)
                 if (command.isBlank() || command.length > 20_000) return error("Command must contain 1–20000 characters.")
-                if (TermuxAgentPolicy.requiresApproval(command) && !approve("الأمر قد يحذف بيانات أو يرفع الصلاحيات أو ينقل بيانات إلى الخارج. هل تسمح؟\\n\\n${command.take(1600)}")) {
+                if (TermuxAgentPolicy.requiresApproval(command) && !approve("الأمر قد يحذف بيانات أو يرفع الصلاحيات أو ينقل بيانات إلى الخارج. هل تسمح؟\n\n${command.take(1600)}")) {
                     error("User declined the command.")
                 } else runTermux(activity, workspaceCommand(command, cwd), null, timeout, "تنفيذ أمر Termux")
             }
@@ -156,7 +171,7 @@ internal object CodexToolRuntime {
                 val cwd = if (cwdRaw == null) TERMUX_HOME else TermuxAgentPolicy.normalizeWorkspacePath(cwdRaw)
                     ?: return error("Working directory is outside the approved workspace or contains an unsafe path.")
                 if (command.isBlank() || command.length > 20_000) return error("Command must contain 1–20000 characters.")
-                if (TermuxAgentPolicy.requiresApproval(command) && !approve("This command may delete data, escalate privileges or transfer data outside. Allow it?\\n\\n" + command.take(1600))) {
+                if (TermuxAgentPolicy.requiresApproval(command) && !approve("This command may delete data, escalate privileges or transfer data outside. Allow it?\n\n" + command.take(1600))) {
                     error("User declined the command.")
                 } else startJob(activity, command, cwd)
             }
@@ -201,7 +216,7 @@ internal object CodexToolRuntime {
             "termux_read_file" -> {
                 val path = TermuxAgentPolicy.normalizeWorkspacePath(args.optString("path").trim())
                     ?: return error("قراءة الملفات متاحة داخل Termux home أو shared storage فقط.")
-                if (TermuxAgentPolicy.isSensitivePath(path) && !approve("الملف قد يحتوي مفاتيح أو بيانات دخول. هل تسمح بقراءته؟\\n$path")) error("User declined sensitive file access.")
+                if (TermuxAgentPolicy.isSensitivePath(path) && !approve("الملف قد يحتوي مفاتيح أو بيانات دخول. هل تسمح بقراءته؟\n$path")) error("User declined sensitive file access.")
                 else runTermux(activity, guardedExistingPath(path, "cat -- \$TARGET"), null, 45, "قراءة ملف Termux")
             }
             "termux_installed_packages" -> runTermux(activity, "dpkg-query -W 2>/dev/null | head -n 300", null, 45, "قائمة حزم Termux")
@@ -210,10 +225,70 @@ internal object CodexToolRuntime {
                 if (q.isBlank()) return error("Search query is required.")
                 runTermux(activity, "apt-cache search -- ${quote(q)} | head -n 100", null, 60, "البحث عن حزم Termux")
             }
+            "termux_install_package" -> {
+                val pkg = args.optString("package").trim()
+                if (!pkg.matches(Regex("[a-z0-9][a-z0-9+.-]{0,63}"))) return error("Invalid Termux package name.")
+                if (!approve("سيتم تثبيت حزمة Termux من مستودعات pkg الرسمية. هل توافق؟\n$pkg")) error("User declined the installation.")
+                else runTermux(activity, "pkg install -y " + quote(pkg) + " 2>&1 | tail -n 40", null, 170, "تثبيت حزمة Termux")
+            }
+            "termux_create_tool" -> createTool(activity, args, approve)
+            "termux_list_tools" -> runTermux(activity, "d=" + quote(TOOLS_HOME) + "; [ -d \"\$d\" ] || { echo NO_TOOLS; exit 0; }; for m in \"\$d\"/*/manifest.json; do [ -f \"\$m\" ] || continue; cat \"\$m\"; printf '\\n'; done", null, 30, "قائمة أدوات المصنع")
+            "termux_run_tool" -> runToolFromFactory(activity, args)
             else -> error("Tool not available: $name")
         }
     } catch (e: Exception) { error(e.message ?: e.javaClass.simpleName) }
     }
+
+    private fun webFetch(args: JSONObject): String {
+        val value = args.optString("url").trim()
+        val uri = Uri.parse(value)
+        if (uri.scheme != "https" || uri.host.isNullOrBlank()) return error("Only valid HTTPS URLs are allowed.")
+        val conn = (URL(value).openConnection() as HttpsURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 20_000
+            readTimeout = 30_000
+            instanceFollowRedirects = true
+            setRequestProperty("User-Agent", "ChatGPTNativeAndroid/agent")
+            setRequestProperty("Accept", "text/html,text/plain,application/json;q=0.9,*/*;q=0.5")
+        }
+        return try {
+            val code = conn.responseCode
+            val contentType = conn.contentType.orEmpty()
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val out = java.io.ByteArrayOutputStream()
+            var total = 0
+            if (stream != null) stream.use { input ->
+                val buffer = ByteArray(8192)
+                while (total < MAX_FETCH_BYTES) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    val take = minOf(read, MAX_FETCH_BYTES - total)
+                    out.write(buffer, 0, take)
+                    total += take
+                }
+            }
+            var text = out.toString(Charsets.UTF_8.name())
+            if (contentType.contains("html")) text = stripHtml(text)
+            val textTruncated = text.length > MAX_FETCH_CHARS
+            val safeText = if (textTruncated) text.take(MAX_FETCH_CHARS) else text
+            JSONObject().put("ok", code in 200..299).put("http_status", code)
+                .put("url", value).put("content_type", contentType)
+                .put("text", safeText)
+                .put("truncated", textTruncated || total >= MAX_FETCH_BYTES)
+                .toString()
+        } catch (e: Exception) {
+            error("تعذر جلب الصفحة: " + (e.message ?: e.javaClass.simpleName))
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun stripHtml(html: String): String =
+        html.replace(Regex("(?is)<(script|style)[^>]*>.*?</\\1>"), " ")
+            .replace(Regex("(?s)<[^>]+>"), " ")
+            .replace(Regex("[ \\t\\r]+"), " ")
+            .replace(Regex("\\n\\s*\\n+"), "\n\n")
+            .trim()
 
     private fun startJob(a: Activity, command: String, cwd: String): String {
         val id = UUID.randomUUID().toString().replace("-", "")
@@ -221,7 +296,7 @@ internal object CodexToolRuntime {
         val durableTaskId = try {
             AgentTaskStore(a).createTask(
                 "Termux background job",
-                "job_id=$id\\nworking_directory=$cwd\\ncommand=${command.take(6000)}",
+                "job_id=$id\njob_dir=$dir\nworking_directory=$cwd\ncommand=${command.take(6000)}",
                 AgentTaskStore.STATUS_RUNNING
             )
         } catch (e: Exception) {
@@ -262,6 +337,8 @@ internal object CodexToolRuntime {
     private const val TERMUX_HOME = TermuxAgentPolicy.HOME
     private const val JOBS_HOME = TERMUX_HOME + "/.chatgpt-agent/jobs"
     private const val WORKSPACES_HOME = TERMUX_HOME + "/.chatgpt-agent/workspaces"
+    private const val MAX_FETCH_BYTES = 2_000_000
+    private const val MAX_FETCH_CHARS = 60_000
 
     /** Canonical physical-path check prevents ../ and symlink escapes from the shared workspace. */
     private fun workspaceCase(target: String = "\$TARGET"): String =
@@ -360,7 +437,7 @@ internal object CodexToolRuntime {
         val content = args.optString("content")
         if (content.length > 120_000) return error("حجم الملف يتجاوز 120000 حرف.")
         if (TermuxAgentPolicy.isSensitivePath(path) &&
-            !approve("الملف يبدو حساساً وقد يحتوي بيانات دخول. هل تسمح بكتابته؟\\n$path")) {
+            !approve("الملف يبدو حساساً وقد يحتوي بيانات دخول. هل تسمح بكتابته؟\n$path")) {
             return error("User declined sensitive file write.")
         }
         val parent = path.substringBeforeLast('/', "")
@@ -379,7 +456,7 @@ internal object CodexToolRuntime {
         val path = TermuxAgentPolicy.normalizeWorkspacePath(args.optString("path"))
             ?: return error("المسار خارج مساحة العمل المسموحة أو غير صالح.")
         if (TermuxAgentPolicy.isWorkspaceRoot(path)) return error("حذف جذر مساحة العمل ممنوع.")
-        if (!approve("سيتم حذف هذا المسار نهائياً من مساحة العمل. هل توافق؟\\n$path")) return error("User declined deletion.")
+        if (!approve("سيتم حذف هذا المسار نهائياً من مساحة العمل. هل توافق؟\n$path")) return error("User declined deletion.")
         val command = "TARGET=\$(realpath -e -- " + quote(path) + ") || exit 2; " + workspaceCase() +
             "; rm -rf -- \$TARGET && echo PATH_DELETED"
         return runTermux(a, command, null, 45, "حذف ملف أو مجلد")
@@ -460,6 +537,59 @@ internal object CodexToolRuntime {
                 .put("message", "تم إرسال الملف إلى عارض Android الافتراضي.").toString()
             else raw
         } catch (_: Exception) { raw }
+    }
+
+    private const val TOOLS_HOME = TERMUX_HOME + "/.chatgpt-agent/tools"
+    private val TOOL_NAME = Regex("[a-z][a-z0-9_-]{1,39}")
+
+    private fun createTool(a: Activity, args: JSONObject, approve: (String) -> Boolean): String {
+        val name = args.optString("name").trim()
+        if (!name.matches(TOOL_NAME)) return error("اسم الأداة يجب أن يبدأ بحرف إنجليزي صغير ويحتوي أحرفاً وأرقاماً و_ أو - فقط.")
+        val entry = args.optString("entry").trim()
+        if (!entry.matches(Regex("[A-Za-z0-9_][A-Za-z0-9_.-]{0,40}"))) return error("اسم ملف الأداة غير صالح.")
+        val source = args.optString("source")
+        if (source.isBlank() || source.length > 60_000) return error("مصدر الأداة فارغ أو يتجاوز 60000 حرف.")
+        val runCommand = args.optString("run_command").trim()
+        val testCommand = args.optString("test_command").trim()
+        if (runCommand.isBlank() || runCommand.length > 500) return error("أمر التشغيل مطلوب ولا يتجاوز 500 حرف.")
+        if (testCommand.isBlank() || testCommand.length > 2000) return error("أمر الاختبار مطلوب؛ لا تُحفظ أداة بلا اختبار.")
+        val risky = TermuxAgentPolicy.requiresApproval(testCommand) || TermuxAgentPolicy.requiresApproval(runCommand)
+        if (risky && !approve("الأداة تحتوي أمراً قد يحذف بيانات أو يرفع الصلاحيات أو ينقل بيانات. هل تسمح؟\n\nتشغيل: ${runCommand.take(400)}\nاختبار: ${testCommand.take(800)}")) {
+            return error("User declined the tool's commands.")
+        }
+        val dir = toolDir(name)
+        val manifest = JSONObject().put("name", name).put("description", args.optString("description").take(500))
+            .put("entry", entry).put("run_command", runCommand)
+            .put("created_at", java.time.OffsetDateTime.now().toString())
+        fun enc(s: String) = android.util.Base64.encodeToString(s.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        val command = "mkdir -p -- " + quote(dir) + " && rm -f -- " + quote("$dir/TESTED") +
+            " && printf '%s' " + quote(enc(source)) + " | base64 -d > " + quote("$dir/$entry") +
+            " && printf '%s' " + quote(enc(runCommand)) + " | base64 -d > " + quote("$dir/run.txt") +
+            " && printf '%s' " + quote(enc(manifest.toString(2))) + " | base64 -d > " + quote("$dir/manifest.json") +
+            " || exit 2; cd -- " + quote(dir) + " || exit 2; TARGET=\$(pwd -P); " + workspaceCase() +
+            "; ( eval " + quote(testCommand) + " ) && touch " + quote("$dir/TESTED") + " && echo TOOL_TESTED_OK"
+        val raw = runTermux(a, command, null, 170, "إنشاء أداة في المصنع واختبارها")
+        return try {
+            val result = JSONObject(raw)
+            val out = result.optString("stdout")
+            val tested = out.contains("TOOL_TESTED_OK")
+            JSONObject().put("ok", tested).put("name", name).put("tested", tested)
+                .put("message", if (tested) "الأداة محفوظة ونجح اختبارها؛ يمكن تشغيلها الآن." else "الاختبار لم ينجح؛ الأداة غير مفعّلة حتى ينجح اختبارها.")
+                .put("test_output", out.take(4000)).put("test_error", result.optString("stderr").take(2000)).toString()
+        } catch (e: Exception) { error("تعذر تسجيل نتيجة الأداة: " + (e.message ?: "unknown error")) }
+    }
+
+    private fun toolDir(name: String) = TOOLS_HOME + "/" + name
+
+    private fun runToolFromFactory(a: Activity, args: JSONObject): String {
+        val name = args.optString("name").trim()
+        if (!name.matches(TOOL_NAME)) return error("اسم الأداة غير صالح.")
+        val argsJson = args.optString("arguments", "{}").take(4000)
+        val dir = toolDir(name)
+        val command = "d=" + quote(dir) + "; [ -f \"\$d/TESTED\" ] || { echo TOOL_NOT_TESTED; exit 3; }; " +
+            "cd -- \"\$d\" || exit 2; TARGET=\$(pwd -P); " + workspaceCase() + "; " +
+            "export TOOL_ARGS=" + quote(argsJson) + "; eval \"\$(cat -- run.txt)\""
+        return runTermux(a, command, null, 170, "تشغيل أداة من المصنع: $name")
     }
 
     private fun quote(s: String) = TermuxAgentPolicy.shellQuote(s)

@@ -57,6 +57,7 @@ class MainActivity : Activity() {
     private var currentScreen = "chat"
     private val screenBackStack = mutableListOf<String>()
     private val uiPrefs by lazy { getSharedPreferences("assistant_ui", MODE_PRIVATE) }
+    private val taskStore by lazy { AgentTaskStore(this) }
     private val lightTheme get() = uiPrefs.getBoolean("light_theme", false)
     private val C_BG get() = if (lightTheme) Color.rgb(246, 248, 252) else Color.rgb(12, 18, 30)
     private val C_PANEL get() = if (lightTheme) Color.rgb(232, 237, 245) else Color.rgb(23, 32, 48)
@@ -715,8 +716,20 @@ class MainActivity : Activity() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(16)) }
         box.addView(sectionTitle("سجل العمليات والنتائج"))
         box.addView(label("كل فحص أو طلب أو استدعاء أداة يسجل هنا. يمكنك نسخ نتيجة كل عملية أو التقرير الكامل وإرساله للمراجعة.", 12f, C_MUTED))
-        val log = try { JSONArray(uiPrefs.getString("task_log", "[]")) } catch (_: Exception) { JSONArray() }
+        migrateLegacyTaskLog()
+        val log = try { taskStore.recentEvents(200) } catch (_: Exception) {
+            try { JSONArray(uiPrefs.getString("task_log", "[]")) } catch (_: Exception) { JSONArray() }
+        }
+        val tasks = try { taskStore.recentTasks(100) } catch (_: Exception) { JSONArray() }
+        box.addView(label("المهام المحفوظة دائماً: ${tasks.length()} • أحداث التنفيذ المحفوظة: ${log.length()}", 12f, C_TEXT, true))
         box.addView(button("نسخ سجل العمليات كاملاً", { copyText(log.toString(2), "سجل العمليات") }, true))
+        if (tasks.length() > 0) {
+            box.addView(sectionTitle("المهام الدائمة"))
+            for (i in 0 until tasks.length()) {
+                val task = tasks.optJSONObject(i) ?: continue
+                box.addView(label("${task.optString("title")} • ${task.optString("status")}", 12f, C_TEXT))
+            }
+        }
         val scroll = ScrollView(this)
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         for (i in log.length() - 1 downTo 0) {
@@ -737,7 +750,30 @@ class MainActivity : Activity() {
         return box
     }
 
+    private fun migrateLegacyTaskLog() {
+        if (uiPrefs.getBoolean("task_log_migrated_to_sqlite", false)) return
+        synchronized(this) {
+            if (uiPrefs.getBoolean("task_log_migrated_to_sqlite", false)) return
+            val legacy = try { JSONArray(uiPrefs.getString("task_log", "[]")) } catch (_: Exception) { JSONArray() }
+            for (i in 0 until legacy.length()) {
+                val item = legacy.optJSONObject(i) ?: continue
+                try {
+                    taskStore.appendEvent(
+                        item.optString("task_id").takeIf { it.isNotBlank() },
+                        item.optString("description", "سجل سابق"),
+                        item.optString("state", "unknown"),
+                        item.optString("details")
+                    )
+                } catch (_: Exception) { return }
+            }
+            uiPrefs.edit().putBoolean("task_log_migrated_to_sqlite", true).apply()
+        }
+    }
+
     private fun recordTask(description: String, state: String, details: String = "") {
+        try { migrateLegacyTaskLog(); taskStore.appendEvent(null, description, state, details) }
+        catch (e: Exception) { Log.e("AgentTaskStore", "Could not persist task event", e) }
+        // Keep the previous preference journal as a compatibility fallback.
         val log = try { JSONArray(uiPrefs.getString("task_log", "[]")) } catch (_: Exception) { JSONArray() }
         log.put(JSONObject().put("description", description).put("state", state)
             .put("details", details.take(10000)).put("time", System.currentTimeMillis()))

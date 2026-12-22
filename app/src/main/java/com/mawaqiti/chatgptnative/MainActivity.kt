@@ -86,6 +86,14 @@ class MainActivity : Activity() {
         selectedModel = uiPrefs.getString("selected_model", null)
         speechTts = TextToSpeech(this) { result -> if (result == TextToSpeech.SUCCESS) speechTts?.language = Locale.getDefault() }
         buildUi()
+        worker.execute {
+            try {
+                val recovery = CodexToolRuntime.recoverPersistedJobs(this)
+                Log.i("AgentRecovery", recovery.take(4000))
+            } catch (e: Exception) {
+                Log.e("AgentRecovery", "Could not reconcile persisted Termux jobs", e)
+            }
+        }
         session = store.read()
         if (session != null) {
             status.text = "الجلسة محفوظة — جارٍ فحص اتصال الحساب..."

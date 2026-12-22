@@ -118,7 +118,7 @@ internal object CodexToolRuntime {
                 val waitSeconds = args.optInt("wait_seconds", 3).coerceIn(1, 10)
                 val command = "sleep " + waitSeconds + "; printf 'TASK_ID='; cat " + quote(dir + "/task_id") + " 2>/dev/null || true; " +
                     "if [ -f " + quote(dir + "/exit_code") + " ]; then printf '\\nSTATE=completed\\nEXIT_CODE='; cat " + quote(dir + "/exit_code") +
-                    "; elif [ -f " + quote(dir + "/pid") + " ] && kill -0 \\$(cat " + quote(dir + "/pid") + ") 2>/dev/null; then printf '\\nSTATE=running\\n'; else printf '\\nSTATE=unknown\\n'; fi; printf '\\n--- LATEST OUTPUT ---\\n'; tail -n 120 " + quote(dir + "/output.log") + " 2>/dev/null || true"
+                    "; elif [ -f " + quote(dir + "/pid") + " ] && kill -0 \$(cat " + quote(dir + "/pid") + ") 2>/dev/null; then printf '\\nSTATE=running\\n'; else printf '\\nSTATE=unknown\\n'; fi; printf '\\n--- LATEST OUTPUT ---\\n'; tail -n 120 " + quote(dir + "/output.log") + " 2>/dev/null || true"
                 val statusResult = runTermux(activity, command, null, 25, "متابعة عملية Termux")
                 try {
                     val output = JSONObject(statusResult).optString("stdout")
@@ -179,11 +179,11 @@ internal object CodexToolRuntime {
         } catch (e: Exception) {
             return error("تعذر حفظ المهمة قبل تشغيلها: ${e.message ?: "database error"}")
         }
-        val runner = "cd -- \"\\$1\" || { printf '125\\n' > \"\\$2/exit_code\"; exit 0; }; TARGET=\\$(pwd -P); " +
-            workspaceCase() + "; ( eval \"\\$3\" ); rc=\\$?; printf '%s\\n' \"\\$rc\" > \"\\$2/exit_code\""
+        val runner = "cd -- \"\$1\" || { printf '125\\n' > \"\$2/exit_code\"; exit 0; }; TARGET=\$(pwd -P); " +
+            workspaceCase() + "; ( eval \"\$3\" ); rc=\$?; printf '%s\\n' \"\$rc\" > \"\$2/exit_code\""
         val launch = "mkdir -p " + quote(dir) + " && printf '%s' " + quote(durableTaskId) + " > " + quote(dir + "/task_id") +
             " && { nohup bash -c " + quote(runner) + " _ " + quote(cwd) + " " + quote(dir) + " " + quote(command) +
-            " > " + quote(dir + "/output.log") + " 2>&1 < /dev/null & p=\\$!; printf '%s\\n' \"\\$p\" > " + quote(dir + "/pid") + "; printf '%s' \"\\$p\"; }"
+            " > " + quote(dir + "/output.log") + " 2>&1 < /dev/null & p=\$!; printf '%s\\n' \"\$p\" > " + quote(dir + "/pid") + "; printf '%s' \"\$p\"; }"
         val result = TermuxAgentBridge.run(a, launch, null, 25)
         if (!result.optBoolean("ok")) {
             AgentTaskStore(a).updateTask(durableTaskId, AgentTaskStore.STATUS_FAILED, result.toString())

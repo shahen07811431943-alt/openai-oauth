@@ -16,6 +16,7 @@ import kotlin.math.sqrt
  * This does NOT claim human-level emotion or aesthetic judgement.
  */
 object AudioFeatureAnalyzer {
+    // Shared by all audio attachments; runs on the background executor, never on the UI thread.
     fun analyze(file: File): String {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null

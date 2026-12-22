@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     private lateinit var chat: TextView
     private lateinit var prompt: EditText
     private lateinit var sendButton: Button
+    @Volatile private var requestInFlight = false
     private lateinit var loginButton: Button
     private val models = mutableListOf<String>()
     private var selectedModel: String? = null
@@ -1083,6 +1084,10 @@ class MainActivity : Activity() {
     }
 
     private fun sendMessage() {
+        if (requestInFlight) {
+            status.text = "هناك طلب قيد التنفيذ؛ انتظر اكتماله قبل إرسال طلب آخر."
+            return
+        }
         var text = prompt.text.toString().trim()
         if (attachedContext.isNotBlank()) {
             text += "\n\nمحتوى الملف المرفق:\n" + attachedContext
@@ -1101,7 +1106,9 @@ class MainActivity : Activity() {
         recordTask("إرسال إلى $model: ${text.take(45)}", "قيد التنفيذ")
         saveChat()
         prompt.setText("")
+        requestInFlight = true
         sendButton.isEnabled = false
+        status.text = "جارٍ انتظار رد المساعد..."
         worker.execute {
             try {
                 var auth = session ?: throw Exception("سجّل الدخول أولاً")
@@ -1213,13 +1220,27 @@ class MainActivity : Activity() {
             } catch (e: Exception) {
                 runOnUiThread {
                     if (activeConversationId == conversationId) {
-                        chat.append("\nتعذر إكمال الطلب: ${safeError(e)}")
+                        val currentText = chat.text.toString()
+                        val loadingMarker = "جارٍ إرسال الطلب واستقبال الرد..."
+                        val failureText = "تعذر إكمال الطلب: ${safeError(e)}"
+                        chat.text = if (currentText.contains(loadingMarker)) {
+                            currentText.replaceFirst(loadingMarker, failureText)
+                        } else {
+                            currentText + "\n\nالمساعد • تعذر إكمال الطلب:\n" + failureText
+                        }
                         status.text = "تعذر إكمال الطلب"
                         saveChat()
+                        chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
                     }
                     recordTask("فشل الطلب إلى $model", safeError(e))
                 }
-            } finally { runOnUiThread { sendButton.isEnabled = true } }
+            } finally {
+                requestInFlight = false
+                runOnUiThread {
+                    sendButton.isEnabled = true
+                    if (status.text.toString() == "جارٍ انتظار رد المساعد...") status.text = "أصبح بإمكانك إرسال طلب جديد."
+                }
+            }
         }
     }
 
@@ -1289,6 +1310,35 @@ class MainActivity : Activity() {
             }
         }
         consumeEvent()
+        // Some compatible endpoints may return a completed JSON object instead
+        // of an SSE event stream. Decode that shape too, so HTTP 200 with a
+        // normal Responses payload is not mistaken for an empty assistant turn.
+        if (out.isEmpty() && calls.length() == 0) {
+            val root = try { JSONObject(raw.trim()) } catch (_: Exception) { null }
+            val responseObject = root?.optJSONObject("response") ?: root
+            val output = responseObject?.optJSONArray("output")
+            if (output != null) {
+                for (i in 0 until output.length()) {
+                    val item = output.optJSONObject(i) ?: continue
+                    when (item.optString("type")) {
+                        "function_call" -> calls.put(item)
+                        "message" -> {
+                            val content = item.optJSONArray("content") ?: continue
+                            for (j in 0 until content.length()) {
+                                val part = content.optJSONObject(j) ?: continue
+                                if (part.optString("type") == "output_text") out.append(part.optString("text"))
+                            }
+                        }
+                    }
+                }
+            }
+            if (out.isEmpty()) out.append(responseObject?.optString("output_text") ?: "")
+            if (out.isEmpty()) {
+                val error = responseObject?.optJSONObject("error")?.optString("message")
+                    ?: root?.optJSONObject("error")?.optString("message")
+                if (!error.isNullOrBlank()) throw Exception(error)
+            }
+        }
         return ParsedTurn(out.toString(), calls)
     }
     private fun requestToolApproval(message: String): Boolean {

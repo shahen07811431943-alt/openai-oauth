@@ -26,6 +26,9 @@ internal object CodexToolRuntime {
         put(fn("agent_memory_search", "Search durable project memories before asking the user to repeat known project context.", obj("query" to str("Search terms"), "project_key" to str("Optional project identifier filter"))))
         put(fn("agent_skill_save", "Save a reusable, human-readable workflow skill. This stores instructions only; it never executes downloaded code automatically.", obj("name" to str("Unique skill name"), "description" to str("When this skill should be used"), "instructions" to str("Reusable step-by-step instructions and validation criteria"), "tags" to str("Optional comma-separated tags"), req = listOf("name", "description", "instructions"))))
         put(fn("agent_skill_list", "Find reusable workflow skills and retrieve their instructions.", obj("query" to str("Optional name, description or tag filter"))))
+        put(fn("agent_artifact_register", "Register an existing file in the durable artifact library.", obj("path" to str("Absolute file path inside Termux home or shared storage"), "project_key" to str("Optional project identifier"), "task_id" to str("Optional task ID"), req = listOf("path"))))
+        put(fn("agent_artifact_search", "Search registered outputs by name, path, MIME type or task ID.", obj("query" to str("Optional search phrase"), "project_key" to str("Optional project filter"))))
+        put(fn("agent_artifact_preview", "Read a bounded text preview of a registered text or source-code artifact.", obj("artifact_id" to str("Artifact ID returned by search"), req = listOf("artifact_id"))))
         put(fn("termux_list_workspaces", "List project workspaces previously remembered by the agent.", empty()))
         put(fn("termux_remember_workspace", "Persist a project path, label and non-secret notes for future sessions.", obj("path" to str("Project directory"), "label" to str("Project name"), "notes" to str("Non-secret project notes"), req = listOf("path", "label"))))
         put(fn("termux_write_file", "Create or atomically replace a UTF-8 text file inside the approved workspace.", obj("path" to str("Destination file path"), "content" to str("Complete UTF-8 file contents"), req = listOf("path", "content"))))
@@ -118,6 +121,12 @@ internal object CodexToolRuntime {
                 val items = AgentKnowledgeStore(activity).listSkills(args.optString("query"), 50)
                 JSONObject().put("skills", items).put("count", items.length()).toString()
             }
+            "agent_artifact_register" -> registerArtifact(activity, args)
+            "agent_artifact_search" -> {
+                val items = AgentArtifactStore(activity).search(args.optString("query"), args.optString("project_key"), 50)
+                JSONObject().put("artifacts", items).put("count", items.length()).toString()
+            }
+            "agent_artifact_preview" -> previewArtifact(activity, args)
             "termux_list_jobs" -> runTermux(activity, listJobsCommand(), null, 35, "قائمة عمليات الوكيل")
             "termux_recover_jobs" -> recoverJobs(activity)
             "termux_list_saved_tasks" -> { val tasks = AgentTaskStore(activity).recentTasks(100); JSONObject().put("tasks", tasks).put("count", tasks.length()).toString() }
@@ -371,6 +380,63 @@ internal object CodexToolRuntime {
         val command = "TARGET=\$(realpath -e -- " + quote(path) + ") || exit 2; " + workspaceCase() +
             "; rm -rf -- \$TARGET && echo PATH_DELETED"
         return runTermux(a, command, null, 45, "حذف ملف أو مجلد")
+    }
+
+    private fun registerArtifact(a: Activity, args: JSONObject): String {
+        val path = TermuxAgentPolicy.normalizeWorkspacePath(args.optString("path").trim())
+            ?: return error("مسار الملف خارج مساحة العمل المسموحة أو غير صالح.")
+        if (TermuxAgentPolicy.isSensitivePath(path)) return error("رفض فهرسة ملف حساس أو محتمل احتواؤه على بيانات اعتماد.")
+        val command = guardedExistingPath(path,
+            "if [ ! -f \$TARGET ]; then echo NOT_A_FILE; exit 2; fi; " +
+            "printf '%s|' \$(stat -c %s -- \$TARGET); printf '%s|' \$(stat -c %Y -- \$TARGET); " +
+            "file -b --mime-type -- \$TARGET")
+        val raw = runTermux(a, command, null, 25, "فهرسة مخرج")
+        return try {
+            val result = JSONObject(raw)
+            if (!result.optBoolean("ok")) return raw
+            val fields = result.optString("stdout").trim().split("|", limit = 3)
+            if (fields.size != 3) return error("تعذر قراءة بيانات الملف الوصفية.")
+            val size = fields[0].toLongOrNull() ?: return error("حجم الملف غير صالح.")
+            val modified = (fields[1].toLongOrNull() ?: 0L) * 1000L
+            val mime = fields[2].trim().ifBlank { "application/octet-stream" }
+            val name = path.substringAfterLast('/')
+            val preview = when {
+                mime.startsWith("text/") || mime.contains("json") || mime.contains("xml") ||
+                    mime.contains("javascript") || mime.contains("x-shellscript") -> "text"
+                mime.startsWith("image/") -> "image"
+                mime == "application/pdf" -> "pdf"
+                mime.startsWith("video/") -> "video"
+                else -> "binary"
+            }
+            val saved = AgentArtifactStore(a).register(path, name, mime, size, modified,
+                args.optString("project_key"), args.optString("task_id"), preview)
+            JSONObject().put("ok", saved).put("path", path).put("name", name)
+                .put("mime_type", mime).put("size_bytes", size).put("modified_at", modified)
+                .put("preview_type", preview).toString()
+        } catch (e: Exception) { error("تعذر تسجيل المخرج: " + (e.message ?: "unknown error")) }
+    }
+
+    private fun previewArtifact(a: Activity, args: JSONObject): String {
+        val id = args.optString("artifact_id").trim()
+        if (id.isBlank() || id.length > 80) return error("Invalid artifact_id.")
+        val items = AgentArtifactStore(a).search("", "", 100)
+        var selected: JSONObject? = null
+        for (i in 0 until items.length()) {
+            val item = items.optJSONObject(i) ?: continue
+            if (item.optString("id") == id) { selected = item; break }
+        }
+        val item = selected ?: return error("لم يتم العثور على المخرج المسجل.")
+        if (item.optString("preview_type") != "text") return error("هذا الملف ليس نصياً؛ لا يمكن عرضه كنص.")
+        val path = TermuxAgentPolicy.normalizeWorkspacePath(item.optString("path"))
+            ?: return error("مسار الملف لم يعد صالحاً.")
+        val command = guardedExistingPath(path, "head -c 24000 -- \$TARGET")
+        val raw = runTermux(a, command, null, 25, "معاينة ملف")
+        return try {
+            val result = JSONObject(raw)
+            if (!result.optBoolean("ok")) raw else JSONObject()
+                .put("ok", true).put("artifact", item).put("preview", result.optString("stdout").take(24000))
+                .put("truncated", result.optString("stdout").length >= 24000).toString()
+        } catch (e: Exception) { error("تعذرت معاينة الملف: " + (e.message ?: "unknown error")) }
     }
 
     private fun quote(s: String) = TermuxAgentPolicy.shellQuote(s)

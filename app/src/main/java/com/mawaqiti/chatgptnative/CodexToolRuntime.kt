@@ -20,6 +20,7 @@ internal object CodexToolRuntime {
         put(fn("termux_self_test", "Run a real end-to-end diagnostic through the embedded Termux service and verify stdout, exit code, shell and storage access.", empty()))
         put(fn("termux_workspace_summary", "Summarize workspace folders, disk space, Git repositories and installed developer toolchain.", empty()))
         put(fn("termux_list_jobs", "List persistent background jobs, their state, exit codes and latest log lines, including after app restart.", empty()))
+        put(fn("termux_recover_jobs", "Reconcile saved task records with Termux job directories after app restart and update durable states.", empty()))
         put(fn("termux_list_workspaces", "List project workspaces previously remembered by the agent.", empty()))
         put(fn("termux_remember_workspace", "Persist a project path, label and non-secret notes for future sessions.", obj("path" to str("Project directory"), "label" to str("Project name"), "notes" to str("Non-secret project notes"), req = listOf("path", "label"))))
         put(fn("termux_write_file", "Create or atomically replace a UTF-8 text file inside the approved workspace.", obj("path" to str("Destination file path"), "content" to str("Complete UTF-8 file contents"), req = listOf("path", "content"))))
@@ -85,6 +86,7 @@ internal object CodexToolRuntime {
                 "printf '%s\\n' '--- OS ---'; uname -a; printf '%s\\n' '--- STORAGE ---'; df -h \$HOME /storage/emulated/0 2>&1 | head -n 10; printf '%s\\n' '--- HOME DIRECTORIES ---'; find \$HOME -mindepth 1 -maxdepth 1 -type d -print 2>/dev/null | head -n 80; printf '%s\\n' '--- GIT REPOSITORIES ---'; find \$HOME -mindepth 2 -maxdepth 5 -type d -name .git -print 2>/dev/null | head -n 80; printf '%s\\n' '--- TOOLCHAIN ---'; for x in bash pkg apt python python3 git node npm clang make cmake ruby perl java javac gradle adb gh; do command -v \$x 2>/dev/null || true; done",
                 null, 90, "ملخص مساحة العمل")
             "termux_list_jobs" -> runTermux(activity, listJobsCommand(), null, 35, "قائمة عمليات الوكيل")
+            "termux_recover_jobs" -> recoverJobs(activity)
             "termux_list_workspaces" -> runTermux(activity,
                 "d=" + quote(TERMUX_HOME + "/.chatgpt-agent/workspaces") + "; if [ -d \$d ]; then for f in \$d/*.json; do [ -f \"\$f\" ] || continue; cat \"\$f\"; printf '\\n'; done; else echo 'NO_WORKSPACES'; fi",
                 null, 30, "قائمة المشاريع المحفوظة")
@@ -234,6 +236,49 @@ internal object CodexToolRuntime {
             "if [ -f \"\$dir/exit_code\" ]; then printf 'STATE=completed EXIT_CODE='; cat \"\$dir/exit_code\"; " +
             "elif kill -0 \"\$p\" 2>/dev/null; then printf 'STATE=running\\n'; else printf 'STATE=unknown\\n'; fi; " +
             "tail -n 4 \"\$dir/output.log\" 2>/dev/null | sed 's/^/LOG: /'; done"
+    }
+
+    /**
+     * Reconciles durable SQLite task rows against Termux's on-disk job journal.
+     * This can be called after the Android process has been recreated.
+     */
+    private fun recoverJobs(a: Activity): String {
+        val command = "d=" + quote(JOBS_HOME) + "; [ -d \\"\\$d\\" ] || { echo NO_JOBS; exit 0; }; " +
+            "for f in \\"\\$d\\"/*/task_id; do [ -f \\"\\$f\\" ] || continue; " +
+            "dir=\\$(dirname -- \\"\\$f\\"); id=\\$(basename -- \\"\\$dir\\"); " +
+            "task=\\$(cat \\"\\$f\\" 2>/dev/null); " +
+            "if [ -f \\"\\$dir/exit_code\\" ]; then state=completed; code=\\$(cat \\"\\$dir/exit_code\\"); " +
+            "elif [ -f \\"\\$dir/pid\\" ] && kill -0 \\"\\$(cat \\"\\$dir/pid\\")\\" 2>/dev/null; then state=running; code=; " +
+            "else state=unknown; code=; fi; " +
+            "printf 'TASK=%s|JOB=%s|STATE=%s|EXIT=%s\\n' \\"\\$task\\" \\"\\$id\\" \\"\\$state\\" \\"\\$code\\"; done"
+        val raw = runTermux(a, command, null, 45, "استعادة المهام بعد إعادة التشغيل")
+        return try {
+            val output = JSONObject(raw)
+            if (!output.optBoolean("ok")) return raw
+            val stdout = output.optString("stdout")
+            var updated = 0
+            stdout.lineSequence().forEach { line ->
+                if (!line.startsWith("TASK=")) return@forEach
+                val fields = line.split("|")
+                val taskId = fields.getOrNull(0)?.substringAfter("TASK=")?.trim().orEmpty()
+                val jobId = fields.getOrNull(1)?.substringAfter("JOB=")?.trim().orEmpty()
+                val state = fields.getOrNull(2)?.substringAfter("STATE=")?.trim().orEmpty()
+                val exit = fields.getOrNull(3)?.substringAfter("EXIT=")?.trim().orEmpty()
+                if (taskId.isBlank() || !TermuxAgentPolicy.isValidJobId(jobId)) return@forEach
+                val durableState = when {
+                    state == "running" -> AgentTaskStore.STATUS_RUNNING
+                    state == "completed" && exit == "0" -> AgentTaskStore.STATUS_COMPLETED
+                    state == "completed" -> AgentTaskStore.STATUS_FAILED
+                    else -> AgentTaskStore.STATUS_UNKNOWN
+                }
+                if (AgentTaskStore(a).updateTask(taskId, durableState, "job_id=$jobId\\nexit_code=$exit")) updated++
+            }
+            output.put("reconciled_tasks", updated)
+                .put("message", "تمت مطابقة سجلات Termux مع قاعدة المهام الدائمة.")
+                .toString()
+        } catch (e: Exception) {
+            error("تعذرت استعادة سجل المهام: ${e.message ?: "unknown error"}")
+        }
     }
 
     private fun rememberWorkspace(a: Activity, args: JSONObject): String {

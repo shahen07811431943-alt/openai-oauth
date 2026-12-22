@@ -11,6 +11,7 @@ import android.widget.*
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.content.res.ColorStateList
+import android.provider.OpenableColumns
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -58,18 +59,21 @@ class MainActivity : Activity() {
     private val screenBackStack = mutableListOf<String>()
     private val uiPrefs by lazy { getSharedPreferences("assistant_ui", MODE_PRIVATE) }
     private val lightTheme get() = uiPrefs.getBoolean("light_theme", false)
-    private val C_BG get() = if (lightTheme) Color.rgb(246, 248, 252) else Color.rgb(12, 18, 30)
-    private val C_PANEL get() = if (lightTheme) Color.rgb(232, 237, 245) else Color.rgb(23, 32, 48)
-    private val C_CARD get() = if (lightTheme) Color.rgb(220, 228, 240) else Color.rgb(30, 41, 59)
-    private val C_ACCENT = Color.rgb(45, 125, 246)
-    private val C_TEXT get() = if (lightTheme) Color.rgb(20, 29, 43) else Color.rgb(241, 245, 249)
-    private val C_MUTED get() = if (lightTheme) Color.rgb(83, 98, 118) else Color.rgb(160, 174, 192)
+    private val C_BG get() = if (lightTheme) Color.rgb(248, 249, 250) else Color.rgb(33, 33, 33)
+    private val C_PANEL get() = if (lightTheme) Color.rgb(240, 242, 245) else Color.rgb(42, 42, 42)
+    private val C_CARD get() = if (lightTheme) Color.rgb(229, 233, 238) else Color.rgb(52, 53, 55)
+    private val C_ACCENT = Color.rgb(16, 163, 127)
+    private val C_TEXT get() = if (lightTheme) Color.rgb(32, 33, 35) else Color.rgb(236, 236, 236)
+    private val C_MUTED get() = if (lightTheme) Color.rgb(105, 112, 120) else Color.rgb(166, 166, 166)
     private val liteModels = mutableSetOf<String>()
     private var session: Session? = null
     private val store by lazy { SecureSessionStore(this) }
     private val githubStore by lazy { GitHubTokenStore(this) }
     private var activeConversationId = "default"
     private var attachedContext = ""
+    private val pendingAttachments = mutableListOf<ChatAttachment>()
+    private var attachmentSummary: TextView? = null
+    private data class ChatAttachment(val name: String, val mime: String, val dataUri: String, val kind: String)
     private var lastAnswer = ""
     private var speechTts: TextToSpeech? = null
     @Volatile private var cloudScanRunning = false
@@ -117,35 +121,32 @@ class MainActivity : Activity() {
     private fun buildUi() {
         val frame = FrameLayout(this).apply { setBackgroundColor(C_BG) }
         ViewCompat.setOnApplyWindowInsetsListener(frame) { view, insets ->
-            val systemBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
-            // Move the entire app content above the keyboard without double-counting
-            // the navigation bar. When the IME closes, the system-bar inset is restored.
-            view.setPadding(0, systemBars.top, 0, maxOf(systemBars.bottom, ime.bottom))
+            view.setPadding(0, bars.top, 0, maxOf(bars.bottom, ime.bottom))
             insets
         }
         shell = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(C_BG) }
         val toolbar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8)); setBackgroundColor(C_BG)
+            setPadding(dp(12), dp(6), dp(12), dp(6)); setBackgroundColor(C_BG)
         }
-        val menu = button("☰", { toggleDrawer() })
-        toolbar.addView(menu, LinearLayout.LayoutParams(dp(48), dp(46)))
-        val titleBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
-        titleBox.addView(label("مساعد ChatGPT", 18f, C_TEXT, true))
-        titleBox.addView(label("مساحة عملك الذكية", 11f, C_MUTED))
-        toolbar.addView(titleBox, LinearLayout.LayoutParams(0, -2, 1f))
+        toolbar.addView(button("☰", { toggleDrawer() }), LinearLayout.LayoutParams(dp(46), dp(44)))
+        val heading = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10), 0, 0, 0) }
+        heading.addView(label("ChatGPT", 18f, C_TEXT, true))
+        heading.addView(label("محادثتك مع نماذج حسابك", 10f, C_MUTED))
+        toolbar.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
+        toolbar.addView(button("＋", { newConversation(); showScreen("chat") }), LinearLayout.LayoutParams(dp(46), dp(44)))
         shell.addView(toolbar)
-        status = label("جارٍ التهيئة...", 12f, Color.rgb(147, 197, 253)).apply {
-            setPadding(dp(16), dp(7), dp(16), dp(7)); background = rounded(C_PANEL, 12)
+        status = label("جارٍ التهيئة...", 11f, C_MUTED).apply {
+            setPadding(dp(14), dp(4), dp(14), dp(4)); background = rounded(C_PANEL, 12)
         }
-        shell.addView(status, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), 0, dp(12), dp(8)) })
+        shell.addView(status, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(12), 0, dp(12), dp(6)) })
         screenHost = FrameLayout(this)
         shell.addView(screenHost, LinearLayout.LayoutParams(-1, 0, 1f))
         frame.addView(shell, FrameLayout.LayoutParams(-1, -1))
-        drawer = buildDrawer()
-        drawer.visibility = View.GONE
-        frame.addView(drawer, FrameLayout.LayoutParams(dp(292), -1, Gravity.START))
+        drawer = buildDrawer().apply { visibility = View.GONE }
+        frame.addView(drawer, FrameLayout.LayoutParams(dp(304), -1, Gravity.START))
         setContentView(frame)
         ViewCompat.requestApplyInsets(frame)
         chatScreen = buildChatScreen()
@@ -153,89 +154,101 @@ class MainActivity : Activity() {
     }
 
     private fun buildChatScreen(): LinearLayout {
-        val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(4), dp(14), dp(8)) }
-        chatWelcome = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(8), dp(3), dp(8), dp(3))
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(8), dp(14), dp(10)); setBackgroundColor(C_BG)
         }
-        chatWelcome.addView(label("كيف أستطيع مساعدتك؟", 18f, C_TEXT, true).apply { gravity = Gravity.CENTER })
-        chatWelcome.addView(label("أرسل طلبك عبر اتصال Codex الحالي", 11f, C_MUTED).apply { gravity = Gravity.CENTER })
+        chatWelcome = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(dp(12), dp(26), dp(12), dp(24))
+        }
+        chatWelcome.addView(label("بماذا يمكنني مساعدتك؟", 25f, C_TEXT, true).apply { gravity = Gravity.CENTER })
+        chatWelcome.addView(label("اسأل، اكتب، أو أرفق ملفاً لبدء المحادثة", 13f, C_MUTED).apply { gravity = Gravity.CENTER })
+        val suggestions = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(6), dp(10), dp(6), dp(8)) }
+        listOf("لخّص لي ملفاً أو مستنداً", "اشرح لي موضوعاً بالتفصيل", "ساعدني في كتابة أو مراجعة كود").forEach { idea ->
+            suggestions.addView(button(idea, { prompt.setText(idea); prompt.setSelection(prompt.text.length) }),
+                LinearLayout.LayoutParams(-1, dp(44)).apply { bottomMargin = dp(7) })
+        }
+        chatWelcome.addView(suggestions, LinearLayout.LayoutParams(-1, -2))
         page.addView(chatWelcome, LinearLayout.LayoutParams(-1, -2))
-        chat = label("ابدأ محادثة جديدة بكتابة رسالتك في الأسفل.", 14f, C_TEXT)
-        chat.setPadding(dp(12), dp(12), dp(12), dp(12))
-        chat.gravity = Gravity.TOP or Gravity.START
-        chat.setLineSpacing(dp(3).toFloat(), 1f)
+        chat = label("ابدأ محادثة جديدة بكتابة رسالتك في الأسفل.", 15f, C_TEXT)
+        chat.setPadding(dp(8), dp(12), dp(8), dp(12)); chat.gravity = Gravity.TOP or Gravity.START
+        chat.setLineSpacing(dp(5).toFloat(), 1.05f); chat.textDirection = View.TEXT_DIRECTION_FIRST_STRONG
         chatScroll = ScrollView(this).apply {
-            isFillViewport = true
-            clipToPadding = false
+            isFillViewport = true; clipToPadding = false; setPadding(dp(4), dp(4), dp(4), dp(8))
             addView(chat, ViewGroup.LayoutParams(-1, -2))
         }
-        chatScroll.background = rounded(C_PANEL, 18)
         page.addView(chatScroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        val composer = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutDirection = View.LAYOUT_DIRECTION_RTL
-            setPadding(dp(5), dp(4), dp(5), dp(4))
-            minimumHeight = dp(50)
-            background = rounded(C_CARD, 16)
+        val composerCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(9), dp(7), dp(9), dp(7)); background = rounded(C_CARD, 22)
         }
+        attachmentSummary = label("", 11f, C_MUTED).apply { visibility = View.GONE; setPadding(dp(8), dp(3), dp(8), dp(5)) }
+        composerCard.addView(attachmentSummary, LinearLayout.LayoutParams(-1, -2))
+        val composer = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; layoutDirection = View.LAYOUT_DIRECTION_RTL }
         prompt = EditText(this).apply {
-            hint = "اكتب رسالتك..."
-            setTextColor(C_TEXT); setHintTextColor(C_MUTED); textSize = 14f
-            setBackgroundColor(Color.TRANSPARENT)
-            minLines = 1; maxLines = 3
-            gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
-            setPadding(dp(7), dp(4), dp(7), dp(4))
+            hint = "راسل ChatGPT"; setTextColor(C_TEXT); setHintTextColor(C_MUTED); textSize = 15f
+            setBackgroundColor(Color.TRANSPARENT); minLines = 1; maxLines = 5
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START; textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+            setPadding(dp(8), dp(5), dp(8), dp(5)); imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEND
         }
         sendButton = button("↑", { sendMessage() }, true).apply {
-            textSize = 18f
-            minHeight = dp(38); minimumHeight = dp(38)
-            minWidth = dp(40); minimumWidth = dp(40)
-            setPadding(0, 0, 0, 0)
+            textSize = 20f; minHeight = dp(42); minimumHeight = dp(42); minWidth = dp(44); minimumWidth = dp(44); setPadding(0, 0, 0, 0)
         }
-        composer.addView(sendButton, LinearLayout.LayoutParams(dp(40), dp(40)))
-        fun addComposerAction(symbol: String, description: String, action: () -> Unit) {
-            val control = TextView(this).apply {
-                text = symbol; contentDescription = description
-                gravity = Gravity.CENTER; textSize = 18f; setTextColor(C_TEXT)
-                background = rounded(C_PANEL, 11)
-                setOnClickListener { action() }
-            }
-            composer.addView(control, LinearLayout.LayoutParams(dp(34), dp(38)).apply {
-                marginStart = dp(3); marginEnd = dp(3)
-            })
+        fun action(symbol: String, hint: String, run: () -> Unit) {
+            composer.addView(TextView(this).apply {
+                text = symbol; contentDescription = hint; gravity = Gravity.CENTER; textSize = 19f
+                setTextColor(C_TEXT); background = rounded(C_PANEL, 14); setOnClickListener { run() }
+            }, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(4) })
         }
-        addComposerAction("🔊", "قراءة آخر رد", { speakLastAnswer() })
-        addComposerAction("🎙", "إدخال صوتي", { startVoiceInput() })
-        addComposerAction("＋", "إرفاق ملف نصي", { chooseTextFile() })
-        composer.addView(prompt, LinearLayout.LayoutParams(0, dp(42), 1f))
-        val lp = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }
-        page.addView(composer, lp)
+        action("＋", "إرفاق ملفات", { chooseTextFile() })
+        action("🎙", "إملاء صوتي", { startVoiceInput() })
+        composer.addView(prompt, LinearLayout.LayoutParams(0, dp(48), 1f))
+        composer.addView(sendButton, LinearLayout.LayoutParams(dp(44), dp(42)))
+        composerCard.addView(composer)
+        composerCard.addView(label("قد تختلف صيغ الملفات المدعومة حسب النموذج والاتصال.", 10f, C_MUTED).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(4), 0, 0)
+        })
+        page.addView(composerCard, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         restoreChat()
         return page
     }
 
     private fun buildDrawer(): LinearLayout {
         val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(28), dp(14), dp(18))
-            setBackgroundColor(C_PANEL); elevation = dp(18).toFloat()
+            orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(28), dp(16), dp(18))
+            setBackgroundColor(C_PANEL); elevation = dp(20).toFloat()
         }
-        panel.addView(label("مساعد ChatGPT", 21f, C_TEXT, true))
-        panel.addView(label("قائمة مساحة العمل", 12f, C_MUTED))
-        panel.addView(button("＋  محادثة جديدة", {
-            newConversation(); showScreen("chat"); toggleDrawer()
-        }, true), LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(18); bottomMargin = dp(12) })
+        panel.addView(label("ChatGPT", 23f, C_TEXT, true))
+        panel.addView(label("مساحة المحادثات", 12f, C_MUTED))
+        panel.addView(button("＋   محادثة جديدة", { newConversation(); showScreen("chat"); toggleDrawer() }, true),
+            LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(18); bottomMargin = dp(14) })
         val entries = listOf(
-            "chat" to "◉   المحادثة", "history" to "▤   سجل المحادثات", "tasks" to "✓   المهام والعمليات",
-            "tools" to "⚒   الأدوات المتصلة", "projects" to "▣   المشاريع والمستودعات",
-            "files" to "▤   الملفات والمرفقات", "settings" to "⚙   الإعدادات"
+            "chat" to "◉   المحادثة الجديدة", "history" to "▤   سجل المحادثات",
+            "files" to "▧   الملفات والمرفقات", "tasks" to "✓   سجل العمليات",
+            "tools" to "⚒   الأدوات", "projects" to "▣   المشاريع والمستودعات", "settings" to "⚙   الإعدادات"
         )
-        entries.forEach { (key, text) ->
-            panel.addView(button(text, { showScreen(key); toggleDrawer() }), LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(3) })
+        entries.forEach { (key, title) ->
+            panel.addView(button(title, { showScreen(key); toggleDrawer() }),
+                LinearLayout.LayoutParams(-1, dp(46)).apply { bottomMargin = dp(3) })
         }
-        val spacer = View(this); panel.addView(spacer, LinearLayout.LayoutParams(1, 0, 1f))
-        panel.addView(label("الاتصال بالحساب والنماذج موجود داخل الإعدادات.", 11f, C_MUTED))
+        panel.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
+        val account = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(10), dp(12), dp(10), dp(10)); background = rounded(C_CARD, 16)
+        }
+        account.addView(label(if (session == null) "الحساب غير متصل" else "حساب ChatGPT متصل", 13f, C_TEXT, true))
+        account.addView(label(if (session == null) "سجّل الدخول للبدء بالمراسلة" else "الجلسة محفوظة على هذا الجهاز", 10f, C_MUTED))
+        if (session == null) {
+            account.addView(button("تسجيل الدخول", {
+                showScreen("settings"); toggleDrawer()
+                if (::loginButton.isInitialized) beginLogin()
+            }, true), LinearLayout.LayoutParams(-1, dp(42)).apply { topMargin = dp(8) })
+        } else {
+            account.addView(button("تسجيل الخروج", {
+                android.app.AlertDialog.Builder(this).setTitle("تسجيل الخروج")
+                    .setMessage("هل تريد إنهاء جلسة ChatGPT على هذا الجهاز؟")
+                    .setNegativeButton("إلغاء", null)
+                    .setPositiveButton("تسجيل الخروج") { _, _ -> logout(); toggleDrawer() }.show()
+            }), LinearLayout.LayoutParams(-1, dp(42)).apply { topMargin = dp(8) })
+        }
+        panel.addView(account)
         return panel
     }
 
@@ -607,11 +620,53 @@ class MainActivity : Activity() {
 
     private fun chooseTextFile() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/plain", "text/markdown", "application/json", "text/csv", "application/xml"))
+            addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
+                "image/*", "audio/*", "application/pdf", "text/*", "application/json", "application/xml",
+                "application/msword", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.ms-powerpoint", "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            ))
         }
         startActivityForResult(intent, FILE_REQUEST)
+    }
+
+    private fun refreshAttachmentSummary() {
+        val view = attachmentSummary ?: return
+        if (pendingAttachments.isEmpty()) {
+            view.visibility = View.GONE; view.text = ""
+        } else {
+            view.visibility = View.VISIBLE
+            view.text = "المرفقات (${pendingAttachments.size}): " +
+                pendingAttachments.joinToString(" • ") { it.name.take(24) } + "     ✕ إزالة الكل"
+            view.setOnClickListener { pendingAttachments.clear(); refreshAttachmentSummary() }
+        }
+    }
+
+    private fun importAttachment(uri: android.net.Uri) {
+        val mime = contentResolver.getType(uri)?.lowercase(Locale.ROOT) ?: "application/octet-stream"
+        val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        } ?: (uri.lastPathSegment ?: "attachment")
+        val kind = when {
+            mime.startsWith("image/") -> "image"
+            mime.startsWith("audio/") -> "audio"
+            mime == "application/pdf" || mime.startsWith("text/") ||
+                mime in setOf("application/json", "application/xml", "application/msword",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    "application/vnd.ms-powerpoint", "application/vnd.openxmlformats-officedocument.presentationml.presentation") -> "file"
+            else -> throw Exception("صيغة غير مدعومة حالياً: $mime")
+        }
+        val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw Exception("تعذر قراءة الملف")
+        if (bytes.isEmpty()) throw Exception("الملف فارغ")
+        if (bytes.size > 8 * 1024 * 1024) throw Exception("الحد الحالي لكل مرفق 8 ميغابايت")
+        val total = pendingAttachments.sumOf { it.dataUri.length } + bytes.size * 4 / 3
+        if (total > 18 * 1024 * 1024) throw Exception("مجموع المرفقات يتجاوز 18 ميغابايت")
+        val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        pendingAttachments.add(ChatAttachment(name, mime, "data:$mime;base64,$encoded", kind))
+        refreshAttachmentSummary()
     }
 
     private fun startVoiceInput() {
@@ -925,7 +980,28 @@ class MainActivity : Activity() {
             text += "\n\nمحتوى الملف المرفق:\n" + attachedContext
             attachedContext = ""
         }
-        if (text.isEmpty()) { prompt.error = "اكتب رسالة أولاً"; return }
+        if (text.isEmpty() && pendingAttachments.isEmpty()) { prompt.error = "اكتب رسالة أو أرفق ملفاً أولاً"; return }
+        if (text.isBlank()) text = "يرجى تحليل الملفات المرفقة وتوضيح محتواها."
+        val attachmentsForRequest = pendingAttachments.toList()
+        val contentParts = JSONArray().put(JSONObject().put("type", "input_text").put("text", text))
+        attachmentsForRequest.forEach { file ->
+            when (file.kind) {
+                "image" -> contentParts.put(JSONObject().put("type", "input_image").put("image_url", file.dataUri).put("detail", "auto"))
+                "audio" -> {
+                    val audioType = when (file.mime) {
+                        "audio/mpeg" -> "audio/mpeg"
+                        "audio/mp4", "audio/m4a", "audio/x-m4a" -> "audio/mp4"
+                        "audio/wav", "audio/x-wav" -> "audio/wav"
+                        "audio/webm" -> "audio/webm"
+                        "audio/ogg" -> "audio/ogg"
+                        else -> null
+                    } ?: throw IllegalArgumentException("صيغة الصوت غير مدعومة: ${file.mime}")
+                    contentParts.put(JSONObject().put("type", "input_audio").put("audio_url", file.dataUri)
+                        .put("format", JSONObject().put("type", audioType)))
+                }
+                "file" -> contentParts.put(JSONObject().put("type", "input_file").put("filename", file.name).put("file_data", file.dataUri))
+            }
+        }
         if (models.isEmpty()) { status.text = "سجّل الدخول وحمّل النماذج من الإعدادات أولاً"; return }
         val model = selectedModel?.takeIf { models.contains(it) } ?: models.first()
         val conversationId = activeConversationId
@@ -933,11 +1009,12 @@ class MainActivity : Activity() {
         history.put(JSONObject().put("role", "user").put("content", text))
         uiPrefs.edit().putString("messages_$conversationId", history.toString()).apply()
         chatWelcome.visibility = View.GONE
-        chat.append("\n\nأنت:\n$text\n\nالمساعد • $model:\nجارٍ إرسال الطلب واستقبال الرد...")
+        chat.append("\n\nأنت:\n$text" + (attachmentsForRequest.isEmpty() ? "" : "\n📎 " + attachmentsForRequest.joinToString("، ") { it.name }) + "\n\nChatGPT • $model:\nجارٍ إرسال الطلب واستقبال الرد...")
         chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
         recordTask("إرسال إلى $model: ${text.take(45)}", "قيد التنفيذ")
         saveChat()
         prompt.setText("")
+        pendingAttachments.clear(); refreshAttachmentSummary()
         sendButton.isEnabled = false
         worker.execute {
             try {
@@ -968,6 +1045,9 @@ class MainActivity : Activity() {
                     }
                     body.put("tools", requestTools).put("tool_choice", "auto")
                 }
+                val requestHistory = JSONArray(body.getJSONArray("input").toString())
+                if (requestHistory.length() > 0) requestHistory.getJSONObject(requestHistory.length() - 1).put("content", contentParts)
+                body.put("input", requestHistory)
                 var roundInput = JSONArray(body.getJSONArray("input").toString())
                 var answer = ""
                 var rounds = 0

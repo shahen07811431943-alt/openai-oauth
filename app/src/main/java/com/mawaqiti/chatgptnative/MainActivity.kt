@@ -90,6 +90,7 @@ class MainActivity : Activity() {
         speechTts = TextToSpeech(this) { result -> if (result == TextToSpeech.SUCCESS) speechTts?.language = Locale.getDefault() }
         buildUi()
         session = store.read()
+        refreshDrawer()
         if (session != null) {
             status.text = "الجلسة محفوظة — جارٍ فحص اتصال الحساب..."
             loadModels()
@@ -250,6 +251,17 @@ class MainActivity : Activity() {
         }
         panel.addView(account)
         return panel
+    }
+
+    private fun refreshDrawer() {
+        if (!::drawer.isInitialized) return
+        val fresh = buildDrawer()
+        drawer.removeAllViews()
+        while (fresh.childCount > 0) {
+            val child = fresh.getChildAt(0)
+            fresh.removeViewAt(0)
+            drawer.addView(child)
+        }
     }
 
     private fun toggleDrawer() { drawer.visibility = if (drawer.visibility == View.VISIBLE) View.GONE else View.VISIBLE }
@@ -814,6 +826,7 @@ class MainActivity : Activity() {
         status.text = "تم تسجيل الخروج"
         chat.text = "تم تسجيل الخروج من الحساب. يمكنك تسجيل الدخول مجدداً من الإعدادات."
         saveChat()
+        refreshDrawer()
         showScreen("settings")
     }
 
@@ -880,6 +893,7 @@ class MainActivity : Activity() {
                 runOnUiThread {
                     loginButton.isEnabled = true
                     status.text = "تم تسجيل الدخول بنجاح. جارٍ تحميل النماذج..."
+                    refreshDrawer()
                     loadModels()
                 }
             } catch (e: Exception) {

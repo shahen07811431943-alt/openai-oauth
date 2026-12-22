@@ -1001,9 +1001,11 @@ class MainActivity : Activity() {
                     body.put("include", JSONArray().put("reasoning.encrypted_content"))
                     body.put("parallel_tool_calls", false)
                 }
-                val toolEnabled = !liteModels.contains(model)
-                if (toolEnabled) {
-                    val requestTools = CodexToolRuntime.definitions()
+                // Always expose the local Termux/device function tools. The
+                // use_responses_lite flag describes the transport mode; it is not
+                // proof that the model cannot call our local function tools.
+                val requestTools = CodexToolRuntime.definitions()
+                if (!liteModels.contains(model)) {
                     val enabledCloud = try { JSONArray(uiPrefs.getString("cloud_enabled_tools_$model", "[]")) } catch (_: Exception) { JSONArray() }
                     for (i in 0 until enabledCloud.length()) {
                         when (enabledCloud.optString(i)) {
@@ -1012,8 +1014,8 @@ class MainActivity : Activity() {
                                 .put("container", JSONObject().put("type", "auto")))
                         }
                     }
-                    body.put("tools", requestTools).put("tool_choice", "auto")
                 }
+                body.put("tools", requestTools).put("tool_choice", "auto")
                 var roundInput = JSONArray(body.getJSONArray("input").toString())
                 var answer = ""
                 var rounds = 0
@@ -1040,7 +1042,6 @@ class MainActivity : Activity() {
                         answer = turn.text
                         break
                     }
-                    if (!toolEnabled) throw Exception("الأدوات غير مدعومة لهذا النموذج.")
                     for (i in 0 until turn.calls.length()) {
                         val call = turn.calls.getJSONObject(i)
                         val name = call.optString("name").trim()

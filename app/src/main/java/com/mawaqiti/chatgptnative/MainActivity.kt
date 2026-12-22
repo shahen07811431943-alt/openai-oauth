@@ -298,13 +298,21 @@ class MainActivity : Activity() {
         threadScroll.post { threadScroll.fullScroll(View.FOCUS_DOWN) }
     }
 
-    /** Appends an item to the on-screen thread and to the durable UI log. */
+    /** Appends an item to the durable UI log and to the on-screen thread. Safe to call from any thread. */
     private fun appendThreadItem(item: JSONObject) {
         val items = conversationItems(activeConversationId)
         items.put(item)
         uiPrefs.edit().putString("ui_$activeConversationId", items.toString()).apply()
-        thread.addView(buildItemView(item))
         ensureConversationListed()
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            addItemView(item)
+        } else {
+            runOnUiThread { addItemView(item) }
+        }
+    }
+
+    private fun addItemView(item: JSONObject) {
+        thread.addView(buildItemView(item))
         threadScroll.post { threadScroll.fullScroll(View.FOCUS_DOWN) }
     }
 
@@ -347,7 +355,7 @@ class MainActivity : Activity() {
             "tool" -> toolCard(item)
             "media" -> mediaCard(item)
             else -> label(item.optString("text"), 12f, C_MUTED)
-        }.also { (it.layoutParams as? LinearLayout.LayoutParams) ?: it.layoutParams }
+        }
     }
 
     private fun bubble(text: String, color: Int, alignEnd: Boolean): View {
@@ -363,12 +371,17 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = if (alignEnd) Gravity.END else Gravity.START
+            setPadding(0, dp(4), 0, dp(4))
         }
-        row.addView(box, LinearLayout.LayoutParams(0, -2, 0.85f))
         val spacer = View(this)
-        if (alignEnd) row.addView(spacer, 0, LinearLayout.LayoutParams(0, 1, 0.15f))
-        else row.addView(spacer, LinearLayout.LayoutParams(0, 1, 0.15f))
-        return row.apply { setPadding(0, dp(4), 0, dp(4)) }
+        if (alignEnd) {
+            row.addView(spacer, LinearLayout.LayoutParams(0, 1, 0.15f))
+            row.addView(box, LinearLayout.LayoutParams(0, -2, 0.85f))
+        } else {
+            row.addView(box, LinearLayout.LayoutParams(0, -2, 0.85f))
+            row.addView(spacer, LinearLayout.LayoutParams(0, 1, 0.15f))
+        }
+        return row
     }
 
     private fun toolCard(item: JSONObject): View {
@@ -384,7 +397,8 @@ class MainActivity : Activity() {
             details.visibility = if (details.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }))
         box.addView(details)
-        return box.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) } }
+        box.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) }
+        return box
     }
 
     private fun mediaCard(item: JSONObject): View {
@@ -470,21 +484,22 @@ class MainActivity : Activity() {
                             catch (e: Exception) { JSONObject().put("ok", false).put("error", safeError(e)) }
                         if (!reg.optBoolean("ok")) {
                             runOnUiThread { Toast.makeText(this, reg.optString("error", "تعذر تسجيل الملف"), Toast.LENGTH_LONG).show() }
-                            return@execute
-                        }
-                        val artifactId = reg.optString("id").ifBlank { reg.optString("artifact_id") }
-                        val opened = try {
-                            JSONObject(CodexToolRuntime.execute(this, "agent_artifact_open", JSONObject().put("artifact_id", artifactId)) { message -> requestToolApproval(message) })
-                        } catch (e: Exception) { JSONObject().put("ok", false).put("error", safeError(e)) }
-                        runOnUiThread {
-                            Toast.makeText(this, if (opened.optBoolean("ok")) opened.optString("message") else opened.optString("error", "تعذر فتح الملف"), Toast.LENGTH_LONG).show()
+                        } else {
+                            val artifactId = reg.optString("id").ifBlank { reg.optString("artifact_id") }
+                            val opened = try {
+                                JSONObject(CodexToolRuntime.execute(this, "agent_artifact_open", JSONObject().put("artifact_id", artifactId)) { message -> requestToolApproval(message) })
+                            } catch (e: Exception) { JSONObject().put("ok", false).put("error", safeError(e)) }
+                            runOnUiThread {
+                                Toast.makeText(this, if (opened.optBoolean("ok")) opened.optString("message") else opened.optString("error", "تعذر فتح الملف"), Toast.LENGTH_LONG).show()
+                            }
                         }
                     }
                 }))
                 box.addView(button("نسخ المسار", { copyText(path, "مسار الملف") }))
             }
         }
-        return box.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) } }
+        box.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
+        return box
     }
 
     private fun chooseTextFile() {
@@ -660,10 +675,10 @@ class MainActivity : Activity() {
             12f, if (enabledCloud.length() == 0) C_MUTED else C_OK))
         for (i in 0 until scan.length()) {
             val item = scan.optJSONObject(i) ?: continue
-            box.addView(card().apply {
-                addView(label(item.optString("tool_type"), 13f, C_TEXT, true))
-                addView(label(item.optString("status"), 11f, C_MUTED))
-            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+            val c = card()
+            c.addView(label(item.optString("tool_type"), 13f, C_TEXT, true))
+            c.addView(label(item.optString("status"), 11f, C_MUTED))
+            box.addView(c, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
         }
         box.addView(sectionTitle("اختبارات Termux"))
         box.addView(button("اختبار اتصال الوكيل بـ Termux", {
@@ -1250,7 +1265,7 @@ class MainActivity : Activity() {
                 items.put(JSONObject().put("role", "user").put("content", text))
                 items = summarizeIfLong(auth, model, items, conversationId)
 
-                // Build the request input, attaching the image to the newest user message only for this request.
+                // The image is attached only to this request, never stored in the durable history.
                 val requestInput = JSONArray(items.toString())
                 if (imageUrl != null) {
                     val last = requestInput.optJSONObject(requestInput.length() - 1)
@@ -1301,13 +1316,12 @@ class MainActivity : Activity() {
                         if (name.isBlank() || callId.isBlank()) throw Exception("استجابة أداة غير مكتملة: اسم الأداة أو call_id مفقود.")
                         val rawArgs = call.optString("arguments", "{}")
                         val args = try { JSONObject(rawArgs) } catch (_: Exception) { JSONObject().put("_invalid_arguments", true) }
-                        val argsText = rawArgs.take(4000)
                         appendThreadItem(JSONObject().put("kind", "tool").put("tool", name).put("call_id", callId)
-                            .put("args", argsText).put("state", "جارٍ التنفيذ").put("output", ""))
+                            .put("args", rawArgs.take(4000)).put("state", "جارٍ التنفيذ").put("output", ""))
                         val output = if (args.optBoolean("_invalid_arguments")) {
                             JSONObject().put("ok", false).put("error", "معاملات الأداة ليست JSON صالحاً").toString()
                         } else if (name == "show_in_chat") {
-                            runOnUiThread { appendThreadItem(buildMediaItem(args)) }
+                            appendThreadItem(buildMediaItem(args))
                             JSONObject().put("ok", true).put("shown", true).toString()
                         } else {
                             CodexToolRuntime.execute(this, name, args) { message -> requestToolApproval(message) }
@@ -1322,7 +1336,6 @@ class MainActivity : Activity() {
                     }
                     roundInput = JSONArray(requestInput.toString())
                     for (i in 0 until nextInput.length()) roundInput.put(nextInput.get(i))
-                    if (imageUrl != null) { /* image stays attached only in the first request */ }
                     rounds++
                 }
                 if (answer.isBlank()) throw Exception("تجاوز الوكيل الحد الآمن ($MAX_TOOL_ROUNDS جولة أدوات) أو لم يُرجع رداً نهائياً.")
@@ -1396,7 +1409,7 @@ class MainActivity : Activity() {
     }
 
     private fun buildMediaItem(args: JSONObject): JSONObject {
-        val kind = args.optString("kind").lowercase().ifBlank { "text" }
+        val kind = args.optString("kind").lowercase(Locale.ROOT).ifBlank { "text" }
         return JSONObject().put("kind", "media").put("media_kind", kind)
             .put("title", args.optString("title")).put("text", args.optString("text"))
             .put("path", args.optString("path")).put("url", args.optString("url"))
@@ -1414,14 +1427,11 @@ class MainActivity : Activity() {
                     .put("text", JSONObject().put("type", "string").put("description", "Text or code content for kind text/code"))
                     .put("path", JSONObject().put("type", "string").put("description", "Absolute path inside Termux home or shared storage for image/video/audio/file/html"))
                     .put("url", JSONObject().put("type", "string").put("description", "HTTPS URL for image or link"))
-                    .put("html", JSONObject().put("type", "string").put("description", "Self-contained HTML for kind html when no file exists"))
-                )
+                    .put("html", JSONObject().put("type", "string").put("description", "Self-contained HTML for kind html when no file exists")))
                 .put("required", JSONArray().put("kind")))
             .put("strict", false))
         return all
     }
-
-    private fun conversationDisplayTitle(id: String): String = conversationTitle(id)
 
     companion object {
         const val FILE_REQUEST = 7101
@@ -1445,6 +1455,4 @@ class MainActivity : Activity() {
 - Deletion, publishing, outbound transfer and privilege escalation require explicit user approval; the approval dialogs enforce this.
 - Commands run as the normal Termux app user, never as root."""
     }
-
-    private fun clearConversationListForCompat() = Unit
 }

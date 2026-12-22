@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - feature/modern-arabic-ui
+      - feature/chatgpt-conversation-ui
     paths:
       - "app/**"
       - "*.gradle.kts"

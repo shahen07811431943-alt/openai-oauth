@@ -88,7 +88,7 @@ internal object CodexToolRuntime {
                 null, 90, "ملخص مساحة العمل")
             "termux_list_jobs" -> runTermux(activity, listJobsCommand(), null, 35, "قائمة عمليات الوكيل")
             "termux_recover_jobs" -> recoverJobs(activity)
-            "termux_list_saved_tasks" -> JSONObject().put("tasks", AgentTaskStore(activity).recentTasks(100)).put("count", AgentTaskStore(activity).recentTasks(100).length()).toString()
+            "termux_list_saved_tasks" -> { val tasks = AgentTaskStore(activity).recentTasks(100); JSONObject().put("tasks", tasks).put("count", tasks.length()).toString() }
             "termux_list_workspaces" -> runTermux(activity,
                 "d=" + quote(TERMUX_HOME + "/.chatgpt-agent/workspaces") + "; if [ -d \$d ]; then for f in \$d/*.json; do [ -f \"\$f\" ] || continue; cat \"\$f\"; printf '\\n'; done; else echo 'NO_WORKSPACES'; fi",
                 null, 30, "قائمة المشاريع المحفوظة")

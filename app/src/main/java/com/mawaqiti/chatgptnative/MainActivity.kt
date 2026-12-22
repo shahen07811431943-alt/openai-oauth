@@ -1026,7 +1026,7 @@ class MainActivity : Activity() {
         history.put(JSONObject().put("role", "user").put("content", text))
         uiPrefs.edit().putString("messages_$conversationId", history.toString()).apply()
         chatWelcome.visibility = View.GONE
-        chat.append("\n\nأنت:\n$text" + (attachmentsForRequest.isEmpty() ? "" : "\n📎 " + attachmentsForRequest.joinToString("، ") { it.name }) + "\n\nChatGPT • $model:\nجارٍ إرسال الطلب واستقبال الرد...")
+        chat.append("\n\nأنت:\n$text" + (if (attachmentsForRequest.isEmpty()) "" else "\n📎 " + attachmentsForRequest.joinToString("، ") { it.name }) + "\n\nChatGPT • $model:\nجارٍ إرسال الطلب واستقبال الرد...")
         chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
         recordTask("إرسال إلى $model: ${text.take(45)}", "قيد التنفيذ")
         saveChat()

@@ -30,6 +30,7 @@ internal object CodexToolRuntime {
         put(fn("agent_artifact_search", "Search registered outputs by name, path, MIME type or task ID.", obj("query" to str("Optional search phrase"), "project_key" to str("Optional project filter"))))
         put(fn("agent_artifact_preview", "Read a bounded text preview of a registered text or source-code artifact.", obj("artifact_id" to str("Artifact ID returned by search"), req = listOf("artifact_id"))))
         put(fn("agent_artifact_open", "Open a registered image, PDF, video, or other file in an installed Android viewer through Termux. Ask for user approval before opening.", obj("artifact_id" to str("Artifact ID returned by search"), req = listOf("artifact_id"))))
+        put(fn("agent_artifact_open", "Open a registered image, PDF, video, or other file in an installed Android viewer through Termux. Ask for user approval before opening.", obj("artifact_id" to str("Artifact ID returned by search"), req = listOf("artifact_id"))))
         put(fn("termux_list_workspaces", "List project workspaces previously remembered by the agent.", empty()))
         put(fn("termux_remember_workspace", "Persist a project path, label and non-secret notes for future sessions.", obj("path" to str("Project directory"), "label" to str("Project name"), "notes" to str("Non-secret project notes"), req = listOf("path", "label"))))
         put(fn("termux_write_file", "Create or atomically replace a UTF-8 text file inside the approved workspace.", obj("path" to str("Destination file path"), "content" to str("Complete UTF-8 file contents"), req = listOf("path", "content"))))
@@ -128,6 +129,7 @@ internal object CodexToolRuntime {
                 JSONObject().put("artifacts", items).put("count", items.length()).toString()
             }
             "agent_artifact_preview" -> previewArtifact(activity, args)
+            "agent_artifact_open" -> openArtifact(activity, args, approve)
             "agent_artifact_open" -> openArtifact(activity, args, approve)
             "termux_list_jobs" -> runTermux(activity, listJobsCommand(), null, 35, "قائمة عمليات الوكيل")
             "termux_recover_jobs" -> recoverJobs(activity)
@@ -421,8 +423,13 @@ internal object CodexToolRuntime {
     private fun previewArtifact(a: Activity, args: JSONObject): String {
         val id = args.optString("artifact_id").trim()
         if (id.isBlank() || id.length > 80) return error("Invalid artifact_id.")
-        val item = AgentArtifactStore(a).findById(id)
-            ?: return error("لم يتم العثور على المخرج المسجل.")
+        val items = AgentArtifactStore(a).search("", "", 100)
+        var selected: JSONObject? = null
+        for (i in 0 until items.length()) {
+            val item = items.optJSONObject(i) ?: continue
+            if (item.optString("id") == id) { selected = item; break }
+        }
+        val item = selected ?: return error("لم يتم العثور على المخرج المسجل.")
         if (item.optString("preview_type") != "text") return error("هذا الملف ليس نصياً؛ لا يمكن عرضه كنص.")
         val path = TermuxAgentPolicy.normalizeWorkspacePath(item.optString("path"))
             ?: return error("مسار الملف لم يعد صالحاً.")
@@ -439,8 +446,13 @@ internal object CodexToolRuntime {
     private fun openArtifact(a: Activity, args: JSONObject, approve: (String) -> Boolean): String {
         val id = args.optString("artifact_id").trim()
         if (id.isBlank() || id.length > 80) return error("Invalid artifact_id.")
-        val item = AgentArtifactStore(a).findById(id)
-            ?: return error("لم يتم العثور على المخرج المسجل.")
+        val items = AgentArtifactStore(a).search("", "", 100)
+        var selected: JSONObject? = null
+        for (i in 0 until items.length()) {
+            val item = items.optJSONObject(i) ?: continue
+            if (item.optString("id") == id) { selected = item; break }
+        }
+        val item = selected ?: return error("لم يتم العثور على المخرج المسجل.")
         val path = TermuxAgentPolicy.normalizeWorkspacePath(item.optString("path"))
             ?: return error("مسار الملف لم يعد صالحاً.")
         if (TermuxAgentPolicy.isSensitivePath(path)) return error("رفض فتح مسار مصنف كملف حساس.")
@@ -448,9 +460,34 @@ internal object CodexToolRuntime {
             return error("User declined opening the artifact.")
         }
         val command = guardedExistingPath(path,
-            "if [ ! -f \\$TARGET ]; then echo FILE_NOT_FOUND; exit 2; fi; " +
+            "if [ ! -f \$TARGET ]; then echo FILE_NOT_FOUND; exit 2; fi; " +
                 "command -v termux-open >/dev/null 2>&1 || { echo TERMUX_OPEN_MISSING; exit 127; }; " +
-                "termux-open \\$TARGET")
+                "termux-open \$TARGET")
+        val raw = runTermux(a, command, null, 30, "فتح ملف من المكتبة")
+        return try {
+            val result = JSONObject(raw)
+            if (result.optBoolean("ok")) JSONObject().put("ok", true)
+                .put("opened", true).put("artifact", item)
+                .put("message", "تم إرسال الملف إلى عارض Android الافتراضي.").toString()
+            else raw
+        } catch (_: Exception) { raw }
+    }
+
+    private fun openArtifact(a: Activity, args: JSONObject, approve: (String) -> Boolean): String {
+        val id = args.optString("artifact_id").trim()
+        if (id.isBlank() || id.length > 80) return error("Invalid artifact_id.")
+        val item = AgentArtifactStore(a).findById(id)
+            ?: return error("لم يتم العثور على المخرج المسجل.")
+        val path = TermuxAgentPolicy.normalizeWorkspacePath(item.optString("path"))
+            ?: return error("مسار الملف لم يعد صالحاً.")
+        if (TermuxAgentPolicy.isSensitivePath(path)) return error("رفض فتح مسار مصنف كملف حساس.")
+        if (!approve("سيتم فتح الملف في تطبيق خارجي على الجهاز. هل تسمح؟\n" + item.optString("name"))) {
+            return error("User declined opening the artifact.")
+        }
+        val command = guardedExistingPath(path,
+            "if [ ! -f \$TARGET ]; then echo FILE_NOT_FOUND; exit 2; fi; " +
+                "command -v termux-open >/dev/null 2>&1 || { echo TERMUX_OPEN_MISSING; exit 127; }; " +
+                "termux-open \$TARGET")
         val raw = runTermux(a, command, null, 30, "فتح ملف من المكتبة")
         return try {
             val result = JSONObject(raw)

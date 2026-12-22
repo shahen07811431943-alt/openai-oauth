@@ -116,9 +116,26 @@ internal object CodexToolRuntime {
                 val id = validJobId(args.optString("job_id")) ?: return error("Invalid job_id.")
                 val dir = JOBS_HOME + "/" + id
                 val waitSeconds = args.optInt("wait_seconds", 3).coerceIn(1, 10)
-                val command = "sleep " + waitSeconds + "; if [ -f " + quote(dir + "/exit_code") + " ]; then printf 'STATE=completed\\nEXIT_CODE='; cat " + quote(dir + "/exit_code") +
-                    "; elif [ -f " + quote(dir + "/pid") + " ] && kill -0 \$(cat " + quote(dir + "/pid") + ") 2>/dev/null; then printf 'STATE=running\\n'; else printf 'STATE=unknown\\n'; fi; printf '\\n--- LATEST OUTPUT ---\\n'; tail -n 120 " + quote(dir + "/output.log") + " 2>/dev/null || true"
-                runTermux(activity, command, null, 25, "متابعة عملية Termux")
+                val command = "sleep " + waitSeconds + "; printf 'TASK_ID='; cat " + quote(dir + "/task_id") + " 2>/dev/null || true; " +
+                    "if [ -f " + quote(dir + "/exit_code") + " ]; then printf '\\nSTATE=completed\\nEXIT_CODE='; cat " + quote(dir + "/exit_code") +
+                    "; elif [ -f " + quote(dir + "/pid") + " ] && kill -0 \\$(cat " + quote(dir + "/pid") + ") 2>/dev/null; then printf '\\nSTATE=running\\n'; else printf '\\nSTATE=unknown\\n'; fi; printf '\\n--- LATEST OUTPUT ---\\n'; tail -n 120 " + quote(dir + "/output.log") + " 2>/dev/null || true"
+                val statusResult = runTermux(activity, command, null, 25, "متابعة عملية Termux")
+                try {
+                    val output = JSONObject(statusResult).optString("stdout")
+                    val taskId = Regex("TASK_ID=([0-9a-fA-F-]{32,36})").find(output)?.groupValues?.get(1)
+                    val state = Regex("STATE=(running|completed|unknown)").find(output)?.groupValues?.get(1)
+                    val exitCode = Regex("EXIT_CODE=(\\d+)").find(output)?.groupValues?.get(1)
+                    if (taskId != null && state != null) {
+                        val durableState = when {
+                            state == "completed" && exitCode == "0" -> AgentTaskStore.STATUS_COMPLETED
+                            state == "completed" -> AgentTaskStore.STATUS_FAILED
+                            state == "running" -> AgentTaskStore.STATUS_RUNNING
+                            else -> AgentTaskStore.STATUS_UNKNOWN
+                        }
+                        AgentTaskStore(activity).updateTask(taskId, durableState, output.take(6000))
+                    }
+                } catch (_: Exception) { }
+                statusResult
             }
             "termux_stop_job" -> {
                 val id = validJobId(args.optString("job_id")) ?: return error("Invalid job_id.")
@@ -153,15 +170,29 @@ internal object CodexToolRuntime {
     private fun startJob(a: Activity, command: String, cwd: String): String {
         val id = UUID.randomUUID().toString().replace("-", "")
         val dir = JOBS_HOME + "/" + id
-        val runner = "cd -- \"\$1\" || { printf '125\\n' > \"\$2/exit_code\"; exit 0; }; TARGET=\$(pwd -P); " +
-            workspaceCase() + "; ( eval \"\$3\" ); rc=\$?; printf '%s\\n' \"\$rc\" > \"\$2/exit_code\""
-        val launch = "mkdir -p " + quote(dir) + " && { nohup bash -c " + quote(runner) + " _ " + quote(cwd) + " " + quote(dir) + " " + quote(command) +
-            " > " + quote(dir + "/output.log") + " 2>&1 < /dev/null & p=\$!; printf '%s\\n' \"\$p\" > " + quote(dir + "/pid") + "; printf '%s' \"\$p\"; }"
+        val durableTaskId = try {
+            AgentTaskStore(a).createTask(
+                "Termux background job",
+                "job_id=$id\\nworking_directory=$cwd\\ncommand=${command.take(6000)}",
+                AgentTaskStore.STATUS_RUNNING
+            )
+        } catch (e: Exception) {
+            return error("تعذر حفظ المهمة قبل تشغيلها: ${e.message ?: "database error"}")
+        }
+        val runner = "cd -- \"\\$1\" || { printf '125\\n' > \"\\$2/exit_code\"; exit 0; }; TARGET=\\$(pwd -P); " +
+            workspaceCase() + "; ( eval \"\\$3\" ); rc=\\$?; printf '%s\\n' \"\\$rc\" > \"\\$2/exit_code\""
+        val launch = "mkdir -p " + quote(dir) + " && printf '%s' " + quote(durableTaskId) + " > " + quote(dir + "/task_id") +
+            " && { nohup bash -c " + quote(runner) + " _ " + quote(cwd) + " " + quote(dir) + " " + quote(command) +
+            " > " + quote(dir + "/output.log") + " 2>&1 < /dev/null & p=\\$!; printf '%s\\n' \"\\$p\" > " + quote(dir + "/pid") + "; printf '%s' \"\\$p\"; }"
         val result = TermuxAgentBridge.run(a, launch, null, 25)
-        if (!result.optBoolean("ok")) return result.put("job_id", id).toString()
-        return JSONObject().put("ok", true).put("job_id", id).put("pid", result.optString("stdout").trim())
+        if (!result.optBoolean("ok")) {
+            AgentTaskStore(a).updateTask(durableTaskId, AgentTaskStore.STATUS_FAILED, result.toString())
+            return result.put("job_id", id).put("task_id", durableTaskId).toString()
+        }
+        return JSONObject().put("ok", true).put("job_id", id).put("task_id", durableTaskId)
+            .put("pid", result.optString("stdout").trim())
             .put("state", "running").put("working_directory", cwd)
-            .put("message", "Started in background. Poll termux_get_job_status until completed; use termux_list_jobs to recover jobs later.").toString()
+            .put("message", "Started in background and registered in the durable task database. Poll termux_get_job_status to synchronize its state.").toString()
     }
 
     private fun validJobId(value: String): String? =

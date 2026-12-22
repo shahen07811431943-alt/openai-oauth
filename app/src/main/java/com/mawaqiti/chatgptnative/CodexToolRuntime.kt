@@ -193,10 +193,17 @@ internal object CodexToolRuntime {
             AgentTaskStore(a).updateTask(durableTaskId, AgentTaskStore.STATUS_FAILED, result.toString())
             return result.put("job_id", id).put("task_id", durableTaskId).toString()
         }
+        var monitorStarted = true
+        try {
+            AgentTaskForegroundService.start(a, durableTaskId)
+        } catch (_: Exception) {
+            monitorStarted = false
+        }
         return JSONObject().put("ok", true).put("job_id", id).put("task_id", durableTaskId)
             .put("pid", result.optString("stdout").trim())
             .put("state", "running").put("working_directory", cwd)
-            .put("message", "Started in background and registered in the durable task database. Poll termux_get_job_status to synchronize its state.").toString()
+            .put("foreground_monitor_started", monitorStarted)
+            .put("message", "Started in Termux and saved to the durable task database. The Android foreground monitor keeps a visible status notification while tasks remain active.").toString()
     }
 
     private fun validJobId(value: String): String? =

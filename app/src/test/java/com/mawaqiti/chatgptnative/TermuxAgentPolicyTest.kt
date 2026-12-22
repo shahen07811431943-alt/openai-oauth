@@ -45,9 +45,9 @@ class TermuxAgentPolicyTest {
     }
 
     @Test fun rejectsControlCharactersAndMalformedPaths() {
-        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("project\\nmalicious"))
-        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("project\\rmalicious"))
-        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("project\\u0000malicious"))
+        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("project" + 10.toChar() + "malicious"))
+        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("project" + 13.toChar() + "malicious"))
+        assertNull(TermuxAgentPolicy.normalizeWorkspacePath("project" + 0.toChar() + "malicious"))
         assertNull(TermuxAgentPolicy.normalizeWorkspacePath("/storage/emulated/0/../../system"))
     }
 
